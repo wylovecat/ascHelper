@@ -9,7 +9,7 @@
 | # | 功能 | 说明 |
 |---|---|---|
 | 0 | 登录 / 首次登录 | 打开本机浏览器登录页，教师手动输入手机号和密码；保存凭据并继续原任务 |
-| 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程已上过的班的题） |
+| 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 校正实际课次 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程同讲的题）；可继承历史命名风格、写前防同名重复 |
 
 后续功能按使用需要追加。
 
@@ -54,6 +54,12 @@ Windows 本机若 `python3` 指向失效的 WindowsApps 别名，请改用 `pyth
 没有指定题目时，`plan` 会自动从「同课程、已上过同一课次」的班级里找对应的班测/作业作参考；
 也可以 `--questions "A0647,A0655"` 指定题目，或 `--ref-class-id/--ref-test-id` 指定参考。
 
+课次先尝试用本班已有班测/作业名称里的讲次编号校正，自然周 `startTime + weeks` 只是名义值（节假日停课会让它偏大）；
+结果看 `plan["progress"]` 与 `warnings`。证据不足会标 `needsReview`，不会猜课次或盲目写入。
+老师要求沿用旧命名时，在 `plan/apply` 加 `--follow-ref-style`：仅继承选中参考项的名称、描述（班测还含 `testType`），
+不继承时间窗；显式 `--name/--describe/--test-type` 优先。同班同类型已有同名时，`apply` 会在写入前停止；
+确实要同名新建才加 `--allow-duplicate`。
+
 默认可见期：班测和作业的 **主可见时间、答案可见时间各 2 年**。班测主可见从上课开始、答案从下课起算；
 作业主可见从下课起算、答案从主可见结束起算。按自然年顺延并保留时分秒（2 月 29 日遇平年落到 2 月 28 日）；
 需要单独调整时用 `--visible-start/--visible-end/--answer-start/--answer-end` 覆盖。
@@ -69,7 +75,7 @@ Windows 下用 UTF-8 模式运行（否则子进程可能按 GBK 解码 UTF-8 �
 PYTHONUTF8=1 python -m unittest discover -s tests -v
 ```
 
-全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。共 36 项（含 5 项登录页回归）；
+全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。共 47 项（含 5 项登录页回归、11 项节假日课次/命名/防重回归）；
 Windows 上已跳过 POSIX `0600` 权限位断言。
 
 ## 已知边界
@@ -77,9 +83,12 @@ Windows 上已跳过 POSIX `0600` 权限位断言。
 - **写接口未真机实测**：`/teacher/addTest`、`/teacher/addClassTestList`、`/workTeacher/updateWork`、
   `/workTeacher/addTWorkTopic` 来自 2026-12-25 站点前端 bundle（`app.660efb50.js`）静态逆向；
   读接口与题型、`getClassTestList?testId=` / `workAllTopic` 等已只读复核。第一次使用请先拿一个班试。
-- 同课程/课次推断基于 `startTime + weeks`（不排除节假日调课）；`plan` 会打印「第 N 次课」供老师核对，
-  不对可用 `--name` 改。
-- 课次编号识别（`schedule.lesson_no_from_name`）为精简版，只用于参考匹配的兜底，不参与决定题目的正确性。
+- 课次是**记录校正式的估算**，不是站点权威课表：`schedule.estimate_progress` 从本班已有班测/作业名识别讲次编号
+  （`schedule.lesson_no_from_name`，如 `13_树形DP2`），把最近记录日期（±7 天内）吸附到上课日，再顺推到目标日；
+  没有记录时退回自然周，若同时超过 `classroomNum` 上限则标 `needsReview`，不判已结课也不猜最后一讲。
+  依赖教师按既有习惯命名；证据不足时需显式核对并用 `--name`、`--questions/--ref-*` 出方案。
+- 自动参考优先选同课程班“名称编号等于目标讲次且创建早于目标日”的记录；只有名称无法提供编号证据时才回退旧日期法。
+- `--follow-ref-style` 继承命名风格的参考项必须可读；`--allow-duplicate` 只应作为老师明确要求同名时的逃生口。
 - 登录页只监听 `127.0.0.1`，并带有一次性路径 token；请勿转发地址。登录成功或超时后登录页进程会关闭。
 
 ## 注册到 DSH（可选）

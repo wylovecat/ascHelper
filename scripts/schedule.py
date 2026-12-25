@@ -263,6 +263,90 @@ def next_session_after(rec: dict, d: date) -> date | None:
     return None
 
 
+def nearest_session_date(rec: dict, d: date, max_days: int = 7) -> date | None:
+    """离 d 最近的上课日（±max_days）；等距时取之后的一天。"""
+    start = parse_date_loose(rec.get("startTime"))
+    end = parse_date_loose(rec.get("endTime"))
+    wd = parse_weekdays(rec.get("weeks"))
+    if not start or not wd:
+        return None
+    cands: list[date] = []
+    for offset in range(-max_days, max_days + 1):
+        x = d + timedelta(days=offset)
+        if x < start or (end and x > end):
+            continue
+        if x.weekday() in wd:
+            cands.append(x)
+    if not cands:
+        return None
+    return min(cands, key=lambda x: (abs((x - d).days), 0 if x >= d else 1, x))
+
+
+def estimate_progress(rec: dict, d: date, tests: list | None = None,
+                      works: list | None = None) -> dict:
+    """估算目标日实际课次。
+
+    自然周历只作名义值。教师通常会在上课日前后建班测/作业，名称里的
+    ``NN_主题`` 可以证明实际已上到的课次：取最大已见编号及其最晚记录日期，
+    吸附到最近上课日作为锚点，再按上课星期计算到目标日新增的课次。
+
+    没有证据且名义课次超过 classroomNum 上限时返回 needsReview=True，
+    不把课程直接判为已结束，也不猜成最后一讲。
+    """
+    nominal = lesson_number(rec, d)
+    total = lesson_total(rec)
+    observed: list[tuple[int, date | None]] = []
+    sources = ((tests, "testName"), (works, "workName"))
+    for items, name_key in sources:
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            n = lesson_no_from_name(it.get(name_key))
+            if not n or (total and n > total):
+                continue
+            created = parse_date_loose(it.get("createTime"))
+            if created and created > d:
+                continue  # 回看较早日期时，不采用之后才创建的记录
+            observed.append((n, created))
+
+    base = {
+        "lessonNo": None,
+        "source": "unresolved",
+        "nominalLessonNo": nominal,
+        "declaredTotal": total,
+        "observedMaxLessonNo": None,
+        "evidenceDate": None,
+        "anchorDate": None,
+        "needsReview": False,
+    }
+    if observed:
+        max_n = max(n for n, _ in observed)
+        dates = [dt for n, dt in observed if n == max_n and dt is not None]
+        max_date = max(dates) if dates else None
+        anchor = nearest_session_date(rec, max_date) if max_date else None
+        base.update({
+            "observedMaxLessonNo": max_n,
+            "evidenceDate": max_date.isoformat() if max_date else None,
+            "anchorDate": anchor.isoformat() if anchor else None,
+        })
+        if anchor and d >= anchor:
+            delta = sum(1 for x in session_dates(rec, until=d) if x > anchor)
+            est = max_n + delta
+            base["lessonNo"] = est
+            base["source"] = "completed" if total and est > total else "records"
+            return base
+        # 历史记录日期无法可靠定位时不把旧的周历值冒充校正结果。
+        base["needsReview"] = True
+        return base
+
+    if nominal is not None and not (total and nominal > total):
+        base.update({"lessonNo": nominal, "source": "calendar"})
+        return base
+    if nominal is not None:
+        base["needsReview"] = True
+    return base
+
+
 # ---------- 班级匹配 ----------
 
 def _is_truthy(v) -> bool:
@@ -300,7 +384,7 @@ def lesson_total(rec: dict) -> int | None:
 
 
 def match_class(rec: dict, d: date, time_spec: dict | None = None,
-                keyword: str = "") -> tuple[bool, str]:
+                keyword: str = "", allow_overrun: bool = False) -> tuple[bool, str]:
     """按日期(+可选时间段+关键词)匹配班级。返回 (是否命中, 原因)。"""
     if _is_truthy(rec.get("isDelete")):
         return False, "已删除"
@@ -320,7 +404,7 @@ def match_class(rec: dict, d: date, time_spec: dict | None = None,
     if wd and start:
         n = lesson_number(rec, d)
         total = lesson_total(rec)
-        if total and n and n > total:
+        if total and n and n > total and not allow_overrun:
             return False, f"课程已结束（共 {total} 次课）"
     if time_spec:
         segs = parse_time_segments(rec.get("haveTime"))
@@ -332,13 +416,16 @@ def match_class(rec: dict, d: date, time_spec: dict | None = None,
 
 
 def match_classes(records: list[dict], d: date, time_spec: dict | None = None,
-                  keyword: str = "") -> list[dict]:
+                  keyword: str = "", allow_overrun: bool = False) -> list[dict]:
     out = []
     for rec in records:
-        ok, reason = match_class(rec, d, time_spec, keyword)
+        ok, reason = match_class(rec, d, time_spec, keyword, allow_overrun=allow_overrun)
         if ok:
             item = dict(rec)
-            item["_lesson_no"] = lesson_number(rec, d)
+            n = lesson_number(rec, d)
+            total = lesson_total(rec)
+            item["_lesson_no"] = n
+            item["_overrun"] = bool(total and n and n > total)
             item["_weekday"] = weekday_cn(d)
             out.append(item)
     return out

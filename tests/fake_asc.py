@@ -25,6 +25,71 @@ def _class(cid, name, weeks, have_time, start, password="secret"):
     }
 
 
+def add_holiday_fixture(state: "FakeState") -> None:
+    """加入 26 秋算法六期晚班/午班：自然周 17，实际课次只排了 14 次。"""
+    target = _class(1101, "(26秋)CSP-S组算法六期(教学服务)",
+                    ["星期六"], "17:20-20:20", "2026-09-05")
+    reference = _class(1102, "(26秋)CSP-S组算法六期(教学服务)",
+                       ["星期六"], "13:30-16:30", "2026-09-05")
+    target["classroomNum"] = list(range(1, 15))
+    reference["classroomNum"] = list(range(1, 15))
+    state.classes.extend([target, reference])
+
+    def row(kind, rid, name, created, n):
+        return {"testid" if kind == "test" else "workid": rid,
+                ("testName" if kind == "test" else "workName"): name,
+                "createTime": created, "endTime": "2028-01-01 08:00:00",
+                "sum": n, "crater": "测试老师"}
+
+    # 晚班已有记录到第 13 讲；第 14 讲尚未布置。
+    state.tests[1101] = [
+        row("test", 5101, "11_背包DP", "2026-12-05 17:00:00", 3),
+        row("test", 5102, "12_树形DP1", "2026-12-12 17:00:00", 3),
+        row("test", 5103, "13_树形DP2", "2026-12-19 17:00:00", 3),
+    ]
+    state.works[1101] = [
+        row("work", 6101, "11_作业", "2026-12-05 19:00:00", 2),
+        row("work", 6102, "12_作业", "2026-12-12 19:00:00", 2),
+        row("work", 6103, "13_作业", "2026-12-19 19:00:00", 2),
+    ]
+    # 同课程午班提前一周完成第 14 讲；名称、描述、类型与题目都可供继承。
+    state.tests[1102] = [
+        row("test", 5900, "13_树形DP2", "2026-12-12 13:00:00", 3),
+        row("test", 5901, "14_期末", "2026-12-19 13:06:00", 3),
+    ]
+    state.works[1102] = [
+        row("work", 6900, "13_作业", "2026-12-12 16:00:00", 2),
+        row("work", 6901, "14_复习", "2026-12-19 16:00:00", 4),
+    ]
+    state.test_questions[5901] = [
+        {"score": 100, "topicId": "A0100", "topicName": "图论基础",
+         "id": 105, "quesTypeId": 5},
+        {"score": 100, "topicId": "A0200", "topicName": "图论进阶",
+         "id": 106, "quesTypeId": 5},
+        {"score": 100, "topicId": "A0647", "topicName": "区间和为K",
+         "id": 107, "quesTypeId": 5},
+    ]
+    state.work_questions[6901] = [
+        {"score": "100", "topicId": "A0001", "topicName": "求和",
+         "id": 101, "quesTypeId": 5},
+        {"score": "100", "topicId": "A0003", "topicName": "排序",
+         "id": 103, "quesTypeId": 5},
+        {"score": "100", "topicId": "A0100", "topicName": "图论基础",
+         "id": 105, "quesTypeId": 5},
+        {"score": "100", "topicId": "A0647", "topicName": "区间和为K",
+         "id": 107, "quesTypeId": 5},
+    ]
+    state.test_details[5901] = {
+        "id": 5901, "testName": "14_期末", "testClassroom": 1102,
+        "testType": "IOI", "testDescribe": "1",
+        "testCreatetime": "2026-12-19 13:06:00",
+    }
+    state.work_details[6901] = {
+        "id": 6901, "workName": "14_复习", "workClassroom": 1102,
+        "workDescribe": "1", "workCreatetime": "2026-12-19 16:00:00",
+    }
+
+
 class FakeState:
     def __init__(self):
         self.requests: list[dict] = []
@@ -83,8 +148,14 @@ class FakeState:
                  "quesTypeId": 5},
             ],
         }
-        self.test_details: dict[int, dict] = {}
-        self.work_details: dict[int, dict] = {}
+        self.test_details: dict[int, dict] = {
+            5001: {"id": 5001, "testName": "17_模拟", "testClassroom": 1002,
+                   "testType": "IOI", "testDescribe": "1"},
+        }
+        self.work_details: dict[int, dict] = {
+            6001: {"id": 6001, "workName": "17_作业", "workClassroom": 1002,
+                   "workDescribe": "1"},
+        }
         self.next_test_id = 7001
         self.next_work_id = 8001
         self.fail_add_topics = False

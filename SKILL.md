@@ -99,7 +99,7 @@ python scripts/asc_api.py login
 python scripts/assign.py find-class --date 2026-12-27 --time 13:30 --json
 ```
 
-- **0 个命中** → 用输出里的 `other_same_day` 给老师看，问他是不是时间/班名记错了。
+- **0 个命中** → 先看 `other_same_day`（同日仍在开课的其它时间段）；若 `needs_review` 非空，说明这些班自然周已超过总课次但缺少足够记录、无法确认是否开课，别直接当已结课，也别猜课次，请老师核对。
 - **多个命中** → 把候选（id、班名、周几、时间段、第几次课）列给老师选，然后用 `--class-id <ID>` 继续。**不要猜。**
 - **1 个命中** → 直接继续。
 
@@ -116,8 +116,8 @@ python scripts/assign.py plan --kind test --class-id <ID> --date 2026-12-27 \
 - 班测/作业名称
 - 可见时间、答案可见时间
 - 题目清单（题号 + 题名，共几道）
-- 参考来源（自动参考时：哪个班、哪次班测/作业、为什么是它）
-- `warnings`（如日期不在上课星期内）
+- 参考来源（自动参考时：哪个班、哪次班测/作业、为什么是它；`styleHint` 给出参考项与本班最近的命名）
+- `progress` / `warnings`（尤其“按自然周顺推第 17 次、按记录校正为第 14 次”之类的校正，以及同名提醒）
 
 老师确认无误（或改参数重新 `plan`）后，再走下一步。
 
@@ -130,10 +130,12 @@ python scripts/assign.py apply --kind test --class-id <ID> --date 2026-12-27 \
   [--questions "..."] [--json]
 ```
 
-`apply` 会：建班测/作业 → 挂题 → 回读核验，并输出：
+`apply` 会：同名预检 → 建班测/作业 → 挂题 → 回读核验，并输出：
 
 - 新 `id`、名称、挂题数量
 - `readback`：回读到的题目数是否与预期一致、缺哪些
+- 同班同类型**已有同名**时，在创建请求之前停止并返回 `stage=duplicate_check` 与已有 id；只有老师确认确实要同名新建，显式加 `--allow-duplicate` 才放行。
+- `progress.needsReview=true` 时默认不写；请先核对课次，并在 apply 同一条命令显式给 `--name` 以及 `--questions` 或 `--ref-test-id/--ref-work-id`。源为 `completed`（已超过总课次）时拒绝写入。
 - 若「已创建成功但挂题失败」：**不要重复创建**；按回执提示用
   `add-questions --kind test --id <新ID> --questions "..." --apply` 续跑。
 
@@ -161,14 +163,14 @@ python scripts/assign.py list --kind test --class-id <ID> --json
 
 | 项 | 默认 |
 |---|---|
-| 名称 | `第N次课 课堂练习` / `第N次课 作业`（N = 按 `startTime + weeks` 推算的第几次课）；算不出 N → `课堂练习MMDD` / `作业MMDD` |
+| 名称 | 兜底为 `第N次课 课堂练习` / `第N次课 作业`（N = `progress.lessonNo`，优先按已有教学记录校正；算不出 → `课堂练习MMDD` / `作业MMDD`）。老师要求沿用旧命名时用 `--follow-ref-style` |
 | 描述 | 默认同名称（站点要求非空） |
 | 班测可见时间 | 上课开始 → 按自然年顺延 2 年（保留时分秒） |
 | 班测答案可见 | 下课 → 按自然年顺延 2 年（保留时分秒） |
 | 作业可见时间 | 下课 → 按自然年顺延 2 年（保留时分秒） |
 | 作业答案可见 | 作业可见结束 → 再按自然年顺延 2 年（保留时分秒） |
 | 题分 | 每题 100 |
-| 班测类型 | `OI`（可选 OI/ACM/IOI，`--test-type`） |
+| 班测类型 | 兜底 `OI`（可选 OI/ACM/IOI，`--test-type`）；`--follow-ref-style` 时继承参考项类型 |
 | 题型 | 编程题 `5`（`--ques-type` 可改 1/2/6/7） |
 
 可见期默认口径：主可见时间与答案可见时间**各 2 年**。只覆盖起点时，未覆盖的默认终点从该起点顺延；
@@ -177,22 +179,32 @@ python scripts/assign.py list --kind test --class-id <ID> --json
 可选覆盖：`--name`、`--describe`、`--score`、`--visible-start/--visible-end`、`--answer-start/--answer-end`
 （时间格式 `YYYY-MM-DD HH:MM[:SS]`）、`--ref-class-id`、`--ref-test-id / --ref-work-id`、`--test-type`、`--ques-type`。
 
+命名/风格选项：
+
+- `--follow-ref-style`：从本次自动或显式选中的同类型参考项继承 `name`、`describe`，班测还继承 `testType`。只用于命名相关字段，**不继承时间窗、班级、id、创建信息**；显式 `--name/--describe/--test-type` 始终优先；没有参考项会报错。默认关闭，旧默认名称不变。
+- `--allow-duplicate`：允许同班同类型使用完全相同的名称新建；默认由 `apply` 在写入前阻止。`plan` 的 `existingSameName` 会提前列出。
+
+本课程“课堂练习/作业”标题常带主题或“复习”：例如同课程午班第14讲使用 `14_期末`、`14_复习`，描述 `1`、班测 `IOI`。这类命名不能靠通用默认猜；先让 `plan` 自动选到同一讲参考，再加 `--follow-ref-style` 出方案给老师确认。
+
 ### 1.8 「没指定题目时」怎么参考（核心口径）
 
 `--questions` 没给时会自动找参考（`scripts/assign.py::find_reference_questions`）：
 
 1. **同课程班级**：`className/classroomName` 相同的其它班；比较时会把末尾的「周X班 / N班」排班后缀去掉再比。
    排除当前班；可用 `--ref-class-id` 指定。
-2. **已经上过**：按 `startTime + weeks` 推算候选班的第 N 次课（N = 目标班这一天的课次）；
-   该次课日期必须**早于**目标日期（已上过）。取时间上最接近的那一个班。
-3. **对应的题目**：从该班已有的**班测**（或作业）里挑那一份——优先 `createTime` 落在该次课当天的，
-   其次名称里带同一课次编号的，再其次该日期前最新的一份；
-   用 `GET /teacher/getClassTestList?testId=`（作业用 `/workTeacher/workAllTopic`）读它的题目。
+2. **先定真实课次**：优先读本班已有班测/作业名里的课次编号（如 `13_树形DP2`），取已见最大编号并吸附其记录日期到最近上课日，再按上课星期顺推到目标日；自然周历 `startTime + weeks` 只作名义值。若名义值超过 `classroomNum` 上限且没有足够记录核实，返回 `progress.needsReview`，不要自动选参考或写入。
+3. **对应的题目**：优先从同课程班已有**班测**（或作业）里挑名称编号等于目标课次、且 `createTime` 早于目标日的那一份，取日期最近的；找不到编号证据时才回退旧的周历/日期法（且课次不得超过候选班总课次）。用 `GET /teacher/getClassTestList?testId=`（作业用 `/workTeacher/workAllTopic`）读题目。
 4. 参考的班级 / 班测名 / 为什么选它 会写进 `plan["reference"]`，要给老师看一眼确认。
 5. **找不到可信参考** → 明确报错，让老师用 `--questions` 或 `--ref-class-id/--ref-test-id` 指定，
    **不要**随手拿一个不相干的班凑数。
 
-### 1.9 题目解析规则
+### 1.9 课次可信度与输出字段
+
+- `progress`：`lessonNo` 是最终采用值；`source=records` 表示按班测/作业记录校正，`calendar` 表示无记录时沿用周历且未超上限，`unresolved` 表示证据不足（`needsReview=true`、`lessonNo=null`），`completed` 表示按记录推算已超过总课次。另含 `nominalLessonNo`、`declaredTotal`、`observedMaxLessonNo`、`evidenceDate`、`anchorDate`。
+- 真实案例（2026-12-26）：26秋算法六期 9月5日开班、每周六，`classroomNum=[1..14]`；因节假日空档，自然周顺推是第17次，但晚班布置前已有记录到第13讲，下一周六实为第14讲。旧脚本因 17>14 把班级误判“已结束”；现在 `find-class` 输出 `lessonNo=14, source=records, nominalLessonNo=17` 并给校正 `warnings`，自动参考同课程午班同讲记录。
+- 记录驱动是启发式而非站点权威课程表：依赖教师历史命名可识别、`createTime` 离上课日不远（±7天）。证据不足时不猜，交老师核对。
+
+### 1.10 题目解析规则
 
 - `--questions` 逗号/空格/顿号分隔，逐项走 `POST /questionTk/getPage {title: ...}` 模糊查：
   先精确匹配 `displayId`（如 `A0647`），再精确题名，再「唯一结果」；**命中多条或 0 条都直接报错并列候选**，不猜。
@@ -207,7 +219,8 @@ python scripts/assign.py list --kind test --class-id <ID> --json
 - 写接口（`/teacher/addTest`、`/teacher/addClassTestList`、`/workTeacher/updateWork`、
   `/workTeacher/addTWorkTopic`）来自**前端 bundle 静态逆向，尚未真机实测写**；首次用先小范围（一个班）验证。
 - 任何写操作前必须先 `plan` 给用户确认，不能直接 `apply`。
-- 站点写不可逆（删班测/作业有 `deleteTest`/`deleteWork`，本 skill 不提供自动删除）；不要重复创建。
+- 站点写不可逆（删班测/作业有 `deleteTest`/`deleteWork`，本 skill 不提供自动删除）；不要重复创建。`apply` 已做同名预检，不要绕过 `--allow-duplicate`。
+- 不要用 `classroomNum` 上限直接把自然周顺推超限的班判为已结课，也不要未经核对就把名义课次当真实课次；看 `progress`/`warnings`，`needsReview` 必须由老师确认。
 - `getTestList` / `getWorkList` 不校验归属；不要拿别人的 testId 乱读。
 - 站点有 `code=500 网络出现错误` 的万能错误（参数缺失/坏记录/缺题面都可能是它）：不要盲目重试，先看载荷。
 - 全局限速：单请求 0.15s 节流已在 `AscClient` 里；翻页 `pageSize ≤ 50`。
@@ -226,6 +239,7 @@ python scripts/asc_api.py whoami                   # 看 role/id
 python scripts/assign.py find-class --date 2026-12-27 --time 13:30
 python scripts/assign.py list --kind test --class-id 12851
 python scripts/assign.py plan  --kind test --class-id 12851 --date 2026-12-27
+python scripts/assign.py plan  --kind test --class-id 11856 --date 2026-12-26 --follow-ref-style   # 继承同讲参考项命名/描述/班测类型
 python scripts/assign.py plan  --kind work --class-id 12851 --date 2026-12-27 --questions A0647
 python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27 --questions A0647
 python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 --apply

@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
-  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级、创建班测或作业、按指定题目或同课程已上过班级的题目组题。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
-  "version": "0.3.0",
+  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级、按教学记录校正实际课次、创建班测或作业、按指定题目或同课程同讲参考组题，可继承历史命名风格并在写入前防同名重复。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
+  "version": "0.4.0",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -34,6 +34,15 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.4.0",
+      "notes": [
+        "修复节假日停课导致自然周顺推超过 classroomNum 时被误判已结课：新增 schedule.estimate_progress，按班测/作业名称中的讲次和记录日期校正课次；证据不足返回 needsReview，不猜课次、不盲目写入",
+        "自动参考优先选择同课程、名称明确等于目标讲次且创建早于目标日的记录；新增 --follow-ref-style 继承参考项名称、描述、班测类型，显式参数优先，时间窗规则不变",
+        "apply 增加同班同类型同名预检（--allow-duplicate 才放行）；plan 新增 progress、styleHint、existingSameName 等审计字段",
+        "离线回归扩充到 47 项（新增节假日课次、自动参考、命名继承、needsReview 与同名保护），更新 SKILL.md、README 与接口参考"
+      ]
+    },
     {
       "version": "0.3.0",
       "notes": [
