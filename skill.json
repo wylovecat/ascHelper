@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
-  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级、创建班测或作业、按指定题目或同课程已上过班级的题目组题。",
-  "version": "0.1.0",
+  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级、创建班测或作业、按指定题目或同课程已上过班级的题目组题。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
+  "version": "0.3.0",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -10,7 +10,10 @@
     "课堂练习",
     "家庭作业",
     "布置作业",
-    "同课程"
+    "同课程",
+    "登录",
+    "爱思创登录",
+    "首次登录"
   ],
   "entry": "SKILL.md",
   "resources": {
@@ -31,6 +34,21 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.3.0",
+      "notes": [
+        "默认可见期更新：班测与作业的主可见时间、答案可见时间均按 2 个自然年计算（保留时分秒；2 月 29 日遇平年取 2 月 28 日）",
+        "新增 schedule.add_years_at；更新 plan 默认时间窗与离线断言，仍可用 --visible-start/--visible-end/--answer-start/--answer-end 覆盖"
+      ]
+    },
+    {
+      "version": "0.2.0",
+      "notes": [
+        "新增本机浏览器登录页：login 无参数时自动打开，老师在页面手动输入手机号+密码，登录成功即保存凭据",
+        "首次使用检测：whoami/assign 返回 AUTH_REQUIRED；交互式终端首次运行 assign.py 自动打开登录页并继续原命令",
+        "SKILL.md/README 更新：用户说登录或首次缺凭据时直接启动登录页；命令示例改用 Windows 可用的 python"
+      ]
+    },
     {
       "version": "0.1.0",
       "notes": [

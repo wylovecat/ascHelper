@@ -8,6 +8,7 @@
 
 | # | 功能 | 说明 |
 |---|---|---|
+| 0 | 登录 / 首次登录 | 打开本机浏览器登录页，教师手动输入手机号和密码；保存凭据并继续原任务 |
 | 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程已上过的班的题） |
 
 后续功能按使用需要追加。
@@ -21,43 +22,55 @@ references/
   endpoints.md                        # 接口文档快照（源自 teacherHelper/docs/endpoints.md，2026-12-25）
   class-test-work-write-api.md        # 班测/作业 写接口补充（静态逆向 + 只读复核）
 scripts/
-  asc_api.py                          # 爱思创接口客户端（标准库；登录 / 节流 / 错误分类）
+  asc_api.py                          # 接口客户端（标准库；本机浏览器登录页 / 节流 / 错误分类）
   schedule.py                         # 班级时间匹配 / 课次推算（纯函数）
   assign.py                           # 功能 1 CLI：find-class / plan / apply / add-questions / list
 tests/
   fake_asc.py                         # 本地假站点（离线回归，不触达真实站点）
-  test_assign.py                      # 30 项回归
+  test_assign.py                      # 业务主流程回归
+  test_login_ui.py                    # 本机浏览器登录页的回归
 ```
 
 ## 快速开始
 
 ```bash
-# 1) 登录（密码终端输入，不落盘；写入 ~/.config/asc-helper/auth.json）
-python3 scripts/asc_api.py login --phone <手机号>
+# 1) 登录：打开本机浏览器登录页，手动输入手机号 + 密码；保存到 ~/.config/asc-helper/auth.json
+python scripts/asc_api.py login
 
 # 2) 按时间找班
-python3 scripts/assign.py find-class --date 2026-12-27 --time 13:30
+python scripts/assign.py find-class --date 2026-12-27 --time 13:30
 
 # 3) 出方案（只读，不发写请求）
-python3 scripts/assign.py plan --kind test --class-id 12851 --date 2026-12-27
+python scripts/assign.py plan --kind test --class-id 12851 --date 2026-12-27
 
 # 4) 老师确认后落库
-python3 scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27
+python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27
 ```
+
+Windows 本机若 `python3` 指向失效的 WindowsApps 别名，请改用 `python`；其他系统若只提供 `python3`，替换即可。
+
+`login` 不带 `--phone` 时会启动只监听 `127.0.0.1` 的临时登录页并自动打开浏览器，提交成功后命令返回 JSON。`--no-open` 只打印地址（仍等待提交），`--timeout 秒数` 修改等待上限（默认 300）。在交互式终端首次直接运行 `assign.py` 且没有凭据时，也会自动打开登录页，登录成功后继续原命令；Agent 看到 `AUTH_REQUIRED` 或登录提示时，会先启动登录页。
 
 没有指定题目时，`plan` 会自动从「同课程、已上过同一课次」的班级里找对应的班测/作业作参考；
 也可以 `--questions "A0647,A0655"` 指定题目，或 `--ref-class-id/--ref-test-id` 指定参考。
+
+默认可见期：班测和作业的 **主可见时间、答案可见时间各 2 年**。班测主可见从上课开始、答案从下课起算；
+作业主可见从下课起算、答案从主可见结束起算。按自然年顺延并保留时分秒（2 月 29 日遇平年落到 2 月 28 日）；
+需要单独调整时用 `--visible-start/--visible-end/--answer-start/--answer-end` 覆盖。
 
 也可以不在终端登录，直接用环境变量：`ASC_AUTH_JSON` = 四个鉴权头的 JSON 字符串（或文件路径）；
 `auth.json` 的格式与 `~/.probe/asc_auth.json` 一类短名格式都兼容（token/sid/csrf/role/id）。
 
 ## 回归
 
+Windows 下用 UTF-8 模式运行（否则子进程可能按 GBK 解码 UTF-8 输出）：
+
 ```bash
-python3 -m unittest discover -s tests -v
+PYTHONUTF8=1 python -m unittest discover -s tests -v
 ```
 
-全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。
+全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。共 36 项（含 5 项登录页回归）；
+Windows 上已跳过 POSIX `0600` 权限位断言。
 
 ## 已知边界
 
@@ -67,11 +80,14 @@ python3 -m unittest discover -s tests -v
 - 同课程/课次推断基于 `startTime + weeks`（不排除节假日调课）；`plan` 会打印「第 N 次课」供老师核对，
   不对可用 `--name` 改。
 - 课次编号识别（`schedule.lesson_no_from_name`）为精简版，只用于参考匹配的兜底，不参与决定题目的正确性。
+- 登录页只监听 `127.0.0.1`，并带有一次性路径 token；请勿转发地址。登录成功或超时后登录页进程会关闭。
 
-## 注册到 Agent（可选）
+## 注册到 DSH（可选）
 
-本机 skill 目录以软链指过来即可，例如：
+把仓库目录放到（或链接到）DSH 的用户 skill 目录；本机是
+`C:\Users\24386\.dsh\skills\asc-teacher-helper`，等价于 `~/.dsh/skills/asc-teacher-helper`。
+也可以在项目的 `.dsh/skills/asc-teacher-helper/` 放一份。
 
 ```bash
-ln -s /home/wyao/GitHub/ascHelper ~/.config/office-raccoon/agent/skills/asc-teacher-helper
+ln -s /home/wyao/GitHub/ascHelper ~/.dsh/skills/asc-teacher-helper
 ```

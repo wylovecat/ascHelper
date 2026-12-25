@@ -194,6 +194,17 @@ def add_days_at(dt_s: str, days: int, clock: str = "23:59:59") -> str:
     return f"{d2.isoformat()} {hh:02d}:{mm:02d}:{ss:02d}"
 
 
+def add_years_at(dt_s: str, years: int) -> str:
+    """按自然年顺延，保留月日与时分秒；2 月 29 日遇平年落到 2 月 28 日。"""
+    dt = parse_datetime_arg(dt_s)
+    try:
+        return dt.replace(year=dt.year + int(years)).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        if dt.month == 2 and dt.day == 29:
+            return dt.replace(year=dt.year + int(years), day=28).strftime("%Y-%m-%d %H:%M:%S")
+        raise
+
+
 # ---------- 课表推算 ----------
 
 def session_dates(rec: dict, until: date | None = None, limit_days: int = 400) -> list[date]:

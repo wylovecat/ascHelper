@@ -24,7 +24,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from asc_api import AscAuthError, AscClient, AscError  # noqa: E402
+from asc_api import (  # noqa: E402
+    AscAuthError,
+    AscClient,
+    AscError,
+    interactive_login,
+    needs_first_login,
+)
 import schedule as sch  # noqa: E402
 
 KIND_ALIASES = {
@@ -32,6 +38,8 @@ KIND_ALIASES = {
     "work": "work", "作业": "work", "家庭作业": "work",
 }
 QUES_TYPE_PROGRAMMING = "5"   # 5=编程题 1=单选 2=判断 6=试卷 7=课后练习
+DEFAULT_VISIBLE_YEARS = 2
+DEFAULT_ANSWER_VISIBLE_YEARS = 2
 
 
 class CliError(RuntimeError):
@@ -475,10 +483,11 @@ def build_plan(client: AscClient, args) -> dict:
     # 时间窗默认值（全部可在命令行覆盖）
     if kind == "test":
         v_start = _parse_dt_arg(args.visible_start) if args.visible_start else class_start
-        v_end = _parse_dt_arg(args.visible_end) if args.visible_end else class_end
+        v_end = (_parse_dt_arg(args.visible_end) if args.visible_end
+                 else sch.add_years_at(v_start, DEFAULT_VISIBLE_YEARS))
         a_start = _parse_dt_arg(args.answer_start) if args.answer_start else class_end
         a_end = (_parse_dt_arg(args.answer_end) if args.answer_end
-                 else sch.add_days_at(class_end, 7))
+                 else sch.add_years_at(a_start, DEFAULT_ANSWER_VISIBLE_YEARS))
         payload = {
             "testClassroom": cid, "id": 0, "testName": name,
             "testType": args.test_type,
@@ -490,14 +499,11 @@ def build_plan(client: AscClient, args) -> dict:
         add_ep = "POST /teacher/addClassTestList"
     else:
         v_start = _parse_dt_arg(args.visible_start) if args.visible_start else class_end
-        if args.visible_end:
-            v_end = _parse_dt_arg(args.visible_end)
-        else:
-            nxt = sch.next_session_after(rec, d)
-            v_end = sch.dt_str(nxt, cs) if nxt else sch.add_days_at(class_end, 7)
+        v_end = (_parse_dt_arg(args.visible_end) if args.visible_end
+                 else sch.add_years_at(v_start, DEFAULT_VISIBLE_YEARS))
         a_start = _parse_dt_arg(args.answer_start) if args.answer_start else v_end
         a_end = (_parse_dt_arg(args.answer_end) if args.answer_end
-                 else sch.add_days_at(v_end, 7))
+                 else sch.add_years_at(a_start, DEFAULT_ANSWER_VISIBLE_YEARS))
         payload = {
             "workClassroom": cid, "id": 0, "workName": name,
             "workCreatetime": v_start, "workEndtime": v_end,
@@ -870,19 +876,36 @@ def cmd_plan_or_apply(args) -> int:
     return 0
 
 
+def maybe_first_use_login(args) -> None:
+    """交互式终端首次调用：直接打开本机登录页，成功后继续原命令。"""
+    if getattr(args, "json", False) or not needs_first_login():
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    print("首次使用爱思创教师助手：正在打开本机登录页，请输入手机号和密码。",
+          file=sys.stderr, flush=True)
+    result = interactive_login(timeout=300)
+    if not result.get("ok"):
+        print(result.get("error") or "登录未完成。", file=sys.stderr)
+        raise SystemExit(1)
+    print(f"登录成功（role={result.get('role')}, id={result.get('id')}）。"
+          "继续执行原命令。", file=sys.stderr, flush=True)
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if not getattr(args, "func", None):
         build_parser().print_help()
         return 2
     as_json = bool(getattr(args, "json", False))
+    maybe_first_use_login(args)
     try:
         return args.func(args)
     except AscAuthError as e:
-        emit({"ok": False, "error": f"登录失效：{e}",
-              "hint": "请重新运行：python3 scripts/asc_api.py login --phone <手机号>"},
-             as_json, [f"登录失效：{e}",
-                       "请重新运行：python3 scripts/asc_api.py login --phone <手机号>"])
+        hint = "运行 python scripts/asc_api.py login 打开本机登录页，登录成功后重试。"
+        emit({"ok": False, "code": "AUTH_REQUIRED",
+              "error": f"登录失效或尚未登录：{e}", "hint": hint},
+             as_json, [f"[AUTH_REQUIRED] 登录失效或尚未登录：{e}", hint])
         return 1
     except (CliError, AscError, ValueError) as e:
         payload = getattr(e, "payload", {"ok": False, "error": str(e)})

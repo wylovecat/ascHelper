@@ -29,9 +29,9 @@
   "testName": "第17次课 课堂练习",
   "testType": "OI",
   "testCreatetime": "2026-12-27 13:30:00",
-  "testEndtime": "2026-12-27 16:30:00",
+  "testEndtime": "2028-12-27 13:30:00",
   "testAnswerStartShowtime": "2026-12-27 16:30:00",
-  "testAnswerEndShowtime": "2027-01-03 23:59:59",
+  "testAnswerEndShowtime": "2028-12-27 16:30:00",
   "testDescribe": "第17次课 课堂练习"
 }
 ```
@@ -74,9 +74,9 @@
   "id": 0,
   "workName": "第17次课 作业",
   "workCreatetime": "2026-12-27 16:30:00",
-  "workEndtime": "2027-01-03 13:30:00",
-  "workAnswerStartShowtime": "2027-01-03 13:30:00",
-  "workAnswerEndShowtime": "2027-01-10 23:59:59",
+  "workEndtime": "2028-12-27 16:30:00",
+  "workAnswerStartShowtime": "2028-12-27 16:30:00",
+  "workAnswerEndShowtime": "2030-12-27 16:30:00",
   "workDescribe": "第17次课 作业"
 }
 ```

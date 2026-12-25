@@ -42,6 +42,12 @@ class ScheduleUnitTest(unittest.TestCase):
         self.assertEqual(sch.parse_user_date("明天", today=date(2026, 12, 25)),
                          date(2026, 12, 26))
 
+    def test_add_years_at(self):
+        self.assertEqual(sch.add_years_at("2026-12-26 13:30:00", 2),
+                         "2028-12-26 13:30:00")
+        self.assertEqual(sch.add_years_at("2028-02-29 08:30:00", 1),
+                         "2029-02-28 08:30:00")
+
     def test_lesson_number(self):
         rec = {"startTime": "2026-09-05", "weeks": '["星期六"]'}
         self.assertEqual(sch.lesson_number(rec, date(2026, 12, 26)), 17)
@@ -175,9 +181,9 @@ class PlanTest(CliBase):
         self.assertEqual(pay["id"], 0)
         self.assertEqual(pay["testType"], "OI")
         self.assertEqual(pay["testCreatetime"], "2026-12-26 13:30:00")
-        self.assertEqual(pay["testEndtime"], "2026-12-26 16:30:00")
+        self.assertEqual(pay["testEndtime"], "2028-12-26 13:30:00")
         self.assertEqual(pay["testAnswerStartShowtime"], "2026-12-26 16:30:00")
-        self.assertEqual(pay["testAnswerEndShowtime"], "2027-01-02 23:59:59")
+        self.assertEqual(pay["testAnswerEndShowtime"], "2028-12-26 16:30:00")
         self.assertEqual([q["questionId"] for q in out["questions"]], [101, 102])
         self.assertEqual(out["add"]["payloadTemplate"]["list"][0]["theListId"],
                          "<createdId>")
@@ -221,9 +227,9 @@ class PlanTest(CliBase):
         pay = out["create"]["payload"]
         self.assertEqual(pay["workClassroom"], 1001)
         self.assertEqual(pay["workCreatetime"], "2026-12-26 16:30:00")
-        self.assertEqual(pay["workEndtime"], "2027-01-02 13:30:00")
-        self.assertEqual(pay["workAnswerStartShowtime"], "2027-01-02 13:30:00")
-        self.assertEqual(pay["workAnswerEndShowtime"], "2027-01-09 23:59:59")
+        self.assertEqual(pay["workEndtime"], "2028-12-26 16:30:00")
+        self.assertEqual(pay["workAnswerStartShowtime"], "2028-12-26 16:30:00")
+        self.assertEqual(pay["workAnswerEndShowtime"], "2030-12-26 16:30:00")
 
     def test_plan_no_reference_available(self):
         rc, out = self.run_json(
@@ -245,17 +251,20 @@ class PlanTest(CliBase):
         self.assertEqual(rc, 1)
         self.assertIn("对不上", out["error"])
 
-    def test_plan_visible_override(self):
+    def test_plan_window_overrides(self):
         rc, out = self.run_json(
             "plan", "--kind", "test", "--class-id", "1001", "--date", "2026-12-26",
             "--questions", "A0001",
             "--visible-start", "2026-12-26 14:00",
-            "--visible-end", "2026-12-26 18:00")
+            "--visible-end", "2026-12-26 18:00",
+            "--answer-start", "2026-12-26 17:00",
+            "--answer-end", "2027-06-30 23:59:59")
         self.assertEqual(rc, 0, out)
-        self.assertEqual(out["create"]["payload"]["testCreatetime"],
-                         "2026-12-26 14:00:00")
-        self.assertEqual(out["create"]["payload"]["testEndtime"],
-                         "2026-12-26 18:00:00")
+        pay = out["create"]["payload"]
+        self.assertEqual(pay["testCreatetime"], "2026-12-26 14:00:00")
+        self.assertEqual(pay["testEndtime"], "2026-12-26 18:00:00")
+        self.assertEqual(pay["testAnswerStartShowtime"], "2026-12-26 17:00:00")
+        self.assertEqual(pay["testAnswerEndShowtime"], "2027-06-30 23:59:59")
 
 
 class ApplyTest(CliBase):
@@ -388,7 +397,9 @@ class LoginTest(unittest.TestCase):
                 self.assertEqual(out["role"], "teacher")
                 self.assertNotIn("test-satoken", p.stdout)
                 self.assertTrue(auth_path.exists())
-                self.assertEqual(auth_path.stat().st_mode & 0o777, 0o600)
+                if os.name != "nt":
+                    # Windows 的 st_mode 不表示 POSIX 权限位，不作此断言。
+                    self.assertEqual(auth_path.stat().st_mode & 0o777, 0o600)
                 saved = json.loads(auth_path.read_text())
                 self.assertEqual(saved["satoken"], "test-satoken")
                 p2 = subprocess.run(

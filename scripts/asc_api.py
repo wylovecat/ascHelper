@@ -9,24 +9,29 @@
        四头形态：satoken / X-CSRFToken / csrftoken / sessionid
        短名形态：token / csrf / sid（可另带 role / id）
   2. 默认凭据文件 ~/.config/asc-helper/auth.json（`login` 子命令写入，权限 600）
-  3. 都没有 → 提示先运行 `python3 scripts/asc_api.py login --phone <手机号>`
+  3. 都没有 → 运行 `python scripts/asc_api.py login` 打开本机浏览器登录页
 
 用法：
-  python3 scripts/asc_api.py login --phone 13800000000
-  python3 scripts/asc_api.py whoami
+  python scripts/asc_api.py login                  # 本机浏览器登录页（推荐）
+  python scripts/asc_api.py login --phone 138...   # 终端隐藏输入密码
+  python scripts/asc_api.py whoami
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import html
 import json
 import os
+import secrets
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 DEFAULT_BASE = "https://www.aisichuang.net/tiku"
@@ -93,21 +98,41 @@ def load_auth() -> dict:
     if env:
         text = env.strip()
         if text.startswith("{"):
-            raw = json.loads(text)
+            try:
+                raw = json.loads(text)
+            except ValueError:
+                raise AscAuthError(
+                    "ASC_AUTH_JSON 不是有效的 JSON，请重新登录或修正环境变量。"
+                ) from None
         else:
             p = Path(text).expanduser()
             if not p.exists():
                 raise AscAuthError(f"ASC_AUTH_JSON 指定的文件不存在：{p}")
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raise AscAuthError(
+                    f"ASC_AUTH_JSON 指定的文件无法读取或不是有效 JSON：{p}"
+                ) from None
     elif DEFAULT_AUTH_PATH.exists():
-        raw = json.loads(DEFAULT_AUTH_PATH.read_text(encoding="utf-8"))
+        try:
+            raw = json.loads(DEFAULT_AUTH_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise AscAuthError(
+                f"登录凭据文件无法读取或已损坏：{DEFAULT_AUTH_PATH}。"
+                "请运行 `python scripts/asc_api.py login` 重新登录。"
+            ) from None
     if raw is None:
         raise AscAuthError(
-            "没有找到爱思创登录凭据。请先运行："
-            "python3 scripts/asc_api.py login --phone <手机号>（密码在终端输入，不落盘）"
-            "，或设置环境变量 ASC_AUTH_JSON。"
+            "没有找到爱思创登录凭据。请运行 `python scripts/asc_api.py login`，"
+            "在弹出的本机登录页输入手机号和密码；或设置环境变量 ASC_AUTH_JSON。"
         )
     return normalize_auth(raw)
+
+
+def needs_first_login() -> bool:
+    """是否完全没有凭据来源（首次使用，可自动打开登录页）。"""
+    return not (os.environ.get("ASC_AUTH_JSON") or DEFAULT_AUTH_PATH.exists())
 
 
 def save_auth(auth: dict) -> Path:
@@ -389,14 +414,251 @@ class AscClient:
         return self._post("/workTeacher/addTWorkTopic", {"list": items})
 
 
+# ---------- 本机浏览器登录页 ----------
+
+_LOGIN_STYLE = """
+:root { color-scheme: light; --bg:#f4f0e6; --card:#fffdf7; --ink:#1d2433; --muted:#667085; --line:#d8d1c2; --accent:#b42318; --accent-ink:#fff; --soft:#f7f2e8; --alert-bg:#fef0ed; --alert-line:#f3b7ad; --alert-ink:#8f1d14; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg:#181715; --card:#24221f; --ink:#f4efe4; --muted:#b9b2a5; --line:#4b4439; --accent:#ff8b7c; --accent-ink:#2b0b07; --soft:#2b2823; --alert-bg:#3c1f1a; --alert-line:#7e3a31; --alert-ink:#ffd4ce; } }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 28px 16px; background: radial-gradient(circle at 20% 0%, var(--soft), var(--bg) 58%); color: var(--ink); font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "微软雅黑", sans-serif; }
+.card { width: min(100%, 440px); padding: 32px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); box-shadow: 0 18px 60px rgba(61, 48, 30, .13); }
+.eyebrow { margin: 0 0 14px; color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .08em; }
+h1 { margin: 0; font-size: 28px; line-height: 1.2; }
+.lead { margin: 12px 0 22px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+.alert { margin: 0 0 18px; padding: 11px 13px; border: 1px solid var(--alert-line); border-radius: 10px; background: var(--alert-bg); color: var(--alert-ink); font-size: 14px; line-height: 1.6; }
+.alert strong { display: block; margin-bottom: 2px; }
+label { display: block; margin: 14px 0 6px; font-size: 14px; font-weight: 600; }
+input { width: 100%; padding: 12px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; font-size: 16px; outline: none; }
+input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(180, 35, 24, .16); }
+button { width: 100%; margin-top: 22px; padding: 12px 14px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
+button:hover { filter: brightness(1.08); }
+button:focus-visible { outline: 3px solid var(--line); outline-offset: 2px; }
+.hint { margin: 14px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.fine { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.6; }
+code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.status { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--soft); color: var(--accent); font-size: 26px; font-weight: 700; }
+dl { margin: 20px 0 0; display: grid; gap: 10px; }
+dl div { display: flex; gap: 16px; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+dt { color: var(--muted); }
+dd { margin: 0; font-weight: 600; }
+"""
+
+
+def _login_document(title: str, content: str) -> str:
+    return (
+        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<meta name=\"color-scheme\" content=\"light dark\">\n"
+        f"<title>{html.escape(title)}</title>\n<style>{_LOGIN_STYLE}</style>\n"
+        "</head>\n<body>\n<main class=\"card\">\n"
+        f"{content}\n</main>\n</body>\n</html>\n"
+    )
+
+
+def _login_form_html(token: str, phone: str = "", error: str = "") -> str:
+    alert = ""
+    if error:
+        alert = (
+            '<div class="alert" role="alert"><strong>登录没有成功</strong>'
+            f"{html.escape(error)}</div>"
+        )
+    focus_phone = "" if phone else " autofocus"
+    focus_password = " autofocus" if phone else ""
+    content = (
+        '<p class="eyebrow">爱思创教师助手 · 本机登录页</p>\n'
+        '<h1>登录爱思创</h1>\n'
+        '<p class="lead">首次使用或登录过期时，在这里输入教师账号。'
+        '凭据只保存到这台电脑。</p>\n'
+        f"{alert}\n"
+        f'<form method="post" action="/{html.escape(token, quote=True)}/">\n'
+        '<label for="phone">手机号</label>\n'
+        '<input id="phone" name="phone" type="tel" inputmode="numeric" '
+        'autocomplete="username" required maxlength="32"'
+        f'{focus_phone} value="{html.escape(phone, quote=True)}" '
+        'placeholder="请输入手机号">\n'
+        '<label for="password">密码</label>\n'
+        '<input id="password" name="password" type="password" '
+        f'autocomplete="current-password" required{focus_password} '
+        'placeholder="请输入密码">\n'
+        '<button type="submit">登录并保存凭据</button>\n'
+        '</form>\n'
+        '<p class="hint">提交后本页会显示结果。看到“登录成功”，就可以关闭本页并回到对话。</p>\n'
+        '<p class="fine">此页由本机 Python 临时启动，只监听 127.0.0.1。'
+        '密码只用于向爱思创登录接口提交，不写入日志。</p>'
+    )
+    return _login_document("登录爱思创 · 教师助手", content)
+
+
+def _login_success_html(result: dict) -> str:
+    role = str(result.get("role") or "teacher")
+    role_label = {"teacher": "教师", "student": "学生"}.get(role, role)
+    content = (
+        '<div class="status" aria-hidden="true">✓</div>\n'
+        '<p class="eyebrow" style="margin-top:18px">爱思创教师助手 · 本机登录页</p>\n'
+        '<h1>登录成功</h1>\n'
+        '<p class="lead">凭据已保存到这台电脑。可以关闭本页，回到对话继续。</p>\n'
+        '<dl>'
+        f"<div><dt>身份</dt><dd>{html.escape(role_label)}</dd></div>"
+        f"<div><dt>教师 ID</dt><dd>{html.escape(str(result.get('id') or ''))}</dd></div>"
+        '</dl>\n'
+        '<p class="fine">凭据文件：'
+        f"<code>{html.escape(str(result.get('saved') or ''))}</code></p>"
+    )
+    return _login_document("登录成功 · 爱思创教师助手", content)
+
+
+def interactive_login(*, base_url: str | None = None, timeout: float = 300.0,
+                      open_browser: bool = True, phone: str = "") -> dict:
+    """打开只监听 127.0.0.1 的浏览器登录页，等待用户手动提交账号密码。
+
+    返回 {"ok": True, "role": ..., "id": ..., "saved": ...}，或 {"ok": False, ...}。
+    密码只在浏览器 → 本机登录页 → 爱思创接口之间传递，不打印也不写入文件。
+    """
+    token = secrets.token_urlsafe(24)
+    state: dict = {"done": False, "result": None}
+    expected_path = f"/{token}/"
+    port_holder: dict = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "AscTeacherLogin/1.0"
+
+        def log_message(self, fmt, *args):
+            pass  # 不把带 token 的路径或表单信息写到 stderr
+
+        def _send(self, status: int, text: str):
+            body = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        def _allowed(self) -> bool:
+            expected_host = f"127.0.0.1:{port_holder['port']}"
+            if (self.headers.get("Host") or "").lower() != expected_host:
+                self._send(400, "Bad Host")
+                return False
+            if urllib.parse.urlsplit(self.path).path != expected_path:
+                self._send(404, "Not Found")
+                return False
+            return True
+
+        def do_GET(self):
+            if self._allowed():
+                self._send(200, _login_form_html(token, phone=phone))
+
+        def do_POST(self):
+            if not self._allowed():
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = -1
+            if length < 0 or length > 8192:
+                self._send(
+                    400, _login_form_html(token, error="提交内容格式不正确。"),
+                )
+                return
+            raw = self.rfile.read(length).decode("utf-8", "replace")
+            fields = urllib.parse.parse_qs(raw, keep_blank_values=True)
+            entered_phone = (fields.get("phone") or [""])[0].strip()
+            password = (fields.get("password") or [""])[0]
+            if not entered_phone or not password:
+                self._send(
+                    400,
+                    _login_form_html(token, entered_phone, "请输入手机号和密码。"),
+                )
+                return
+            try:
+                client = AscClient(anonymous=True, base_url=base_url)
+                info = client.login(entered_phone, password)
+            except AscError as exc:
+                self._send(
+                    401, _login_form_html(token, entered_phone, str(exc)),
+                )
+                return
+            except Exception as exc:  # noqa: BLE001 - 页面应显示错误而不是空响应
+                self._send(
+                    500,
+                    _login_form_html(
+                        token, entered_phone, f"登录时出错：{exc}",
+                    ),
+                )
+                return
+            result = {
+                "ok": True,
+                "role": info.get("role") or "teacher",
+                "id": info.get("id"),
+                "saved": str(DEFAULT_AUTH_PATH),
+            }
+            state["result"] = result
+            state["done"] = True
+            self._send(200, _login_success_html(result))
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    port_holder["port"] = httpd.server_address[1]
+    url = f"http://127.0.0.1:{port_holder['port']}{expected_path}"
+    httpd.timeout = 0.5
+    print(f"爱思创登录页：{url}", file=sys.stderr, flush=True)
+    if open_browser:
+        try:
+            opened = bool(webbrowser.open(url))
+        except Exception:
+            opened = False
+        if not opened:
+            print(
+                "浏览器没有自动打开，请手动访问上面的登录页地址。",
+                file=sys.stderr, flush=True,
+            )
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    interrupted = False
+    try:
+        while not state["done"] and time.monotonic() < deadline:
+            httpd.timeout = max(0.05, min(1.0, deadline - time.monotonic()))
+            httpd.handle_request()
+    except KeyboardInterrupt:
+        interrupted = True
+    finally:
+        httpd.server_close()
+    if state["done"]:
+        return state["result"]
+    if interrupted:
+        return {"ok": False, "code": "LOGIN_CANCELLED", "error": "已取消登录。"}
+    return {
+        "ok": False,
+        "code": "LOGIN_TIMEOUT",
+        "error": f"等待登录超时（{int(timeout)} 秒），未完成登录。",
+    }
+
+
 # ---------- CLI（登录 / 查看状态） ----------
 
 def _cmd_login(args) -> int:
-    phone = (args.phone or os.environ.get("ASC_PHONE") or "").strip()
+    cli_phone = (args.phone or "").strip()
+    cli_password = args.password
+    if getattr(args, "ui", False) or (not cli_phone and not cli_password):
+        result = interactive_login(
+            timeout=float(getattr(args, "timeout", 300)),
+            open_browser=not getattr(args, "no_open", False),
+            phone=cli_phone or os.environ.get("ASC_PHONE", "").strip(),
+        )
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result.get("ok") else 1
+    phone = cli_phone or os.environ.get("ASC_PHONE", "").strip()
     if not phone:
         print("缺少手机号：--phone 或环境变量 ASC_PHONE", file=sys.stderr)
         return 2
-    password = args.password or os.environ.get("ASC_PASSWORD")
+    password = cli_password or os.environ.get("ASC_PASSWORD")
     if not password:
         password = getpass.getpass("爱思创密码（输入不显示）：")
     try:
@@ -414,7 +676,10 @@ def _cmd_whoami(_args) -> int:
     try:
         auth = load_auth()
     except AscError as e:
-        print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+        print(json.dumps(
+            {"ok": False, "code": "AUTH_REQUIRED", "error": str(e)},
+            ensure_ascii=False,
+        ))
         return 1
     print(json.dumps({
         "ok": True,
@@ -429,10 +694,19 @@ def _cmd_whoami(_args) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="爱思创接口客户端（登录 / 查看状态）")
     sub = ap.add_subparsers(dest="cmd")
-    lg = sub.add_parser("login", help="手机号+密码登录，保存四个鉴权头到本地凭据文件")
+    lg = sub.add_parser(
+        "login",
+        help="登录：默认打开本机浏览器登录页；给 --phone 时改为终端输入密码",
+    )
     lg.add_argument("--phone", default=None, help="手机号（也可用环境变量 ASC_PHONE）")
     lg.add_argument("--password", default=None,
                     help="密码（不推荐写在命令行；默认交互输入或取 ASC_PASSWORD）")
+    lg.add_argument("--ui", action="store_true",
+                    help="使用本机浏览器登录页（不提供 --phone 时默认启用）")
+    lg.add_argument("--no-open", action="store_true",
+                    help="只打印登录页地址，不自动打开浏览器")
+    lg.add_argument("--timeout", type=int, default=300, metavar="SEC",
+                    help="登录页等待秒数（默认 300）")
     sub.add_parser("whoami", help="查看当前凭据是否有 role/id（不显示 token）")
     args = ap.parse_args(argv)
     if args.cmd == "login":
