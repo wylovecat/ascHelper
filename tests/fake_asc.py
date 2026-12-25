@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""本地假爱思创站点（离线回归用）——只实现 asc-teacher-helper 用到的端点。
+
+启动后把 ASC_BASE_URL 指向 http://127.0.0.1:<port>/tiku 即可。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+TOKEN = "test-satoken"
+
+
+def _class(cid, name, weeks, have_time, start, password="secret"):
+    return {
+        "id": cid, "className": name, "classroomName": name,
+        "classroomNum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+        "classroomStuNum": 10, "season": "秋", "startTime": start, "endTime": None,
+        "weeks": json.dumps(weeks, ensure_ascii=False), "haveTime": have_time,
+        "isDelete": 0, "isOver": None, "newWork": 0,
+        "classroomPassword": password, "classroomBulletin": "内部公告-不应出现在输出里",
+    }
+
+
+class FakeState:
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.classes = [
+            _class(1001, "(26秋)算法四 周六班", ["星期六"], "13:30-16:30", "2026-09-05"),
+            _class(1002, "(26秋)算法四 周三班", ["星期三"], "18:30-20:30", "2026-09-02"),
+            _class(1003, "(26秋)算法四 周日班", ["星期日"], "09:00-12:00", "2026-09-06"),
+            _class(1004, "(26秋)C++入门 周六班", ["星期六"], "09:00-12:00", "2026-09-05"),
+            _class(1005, "(26秋)Python 周日班", ["星期日"], "09:00-12:00|13:30-16:30",
+                   "2026-09-06"),
+        ]
+        self.questions = [
+            {"id": 101, "displayId": "A0001", "title": "求和"},
+            {"id": 102, "displayId": "A0002", "title": "最大值"},
+            {"id": 103, "displayId": "A0003", "title": "排序"},
+            {"id": 104, "displayId": "A0004", "title": "排序"},
+            {"id": 105, "displayId": "A0100", "title": "图论基础"},
+            {"id": 106, "displayId": "A0200", "title": "图论进阶"},
+            {"id": 107, "displayId": "A0647", "title": "区间和为K"},
+            {"id": 108, "displayId": "A0655", "title": "排队接水"},
+        ]
+        # 班级 → 已有测试列表（字段照真机 getTestList/getAllTest）
+        self.tests: dict[int, list[dict]] = {
+            1002: [{
+                "testid": 5001, "testName": "17_模拟", "createTime": "2026-12-23 12:00:00",
+                "endTime": "2027-01-01 08:00:00", "sum": 2, "crater": "测试老师",
+            }],
+            1004: [{
+                "testid": 5003, "testName": "03_循环", "createTime": "2026-10-01 12:00:00",
+                "endTime": "2027-01-01 08:00:00", "sum": 1, "crater": "测试老师",
+            }],
+        }
+        self.test_questions: dict[int, list[dict]] = {
+            5001: [
+                {"score": 100, "topicId": "A0001", "topicName": "求和", "id": 101,
+                 "quesTypeId": 5},
+                {"score": 100, "topicId": "A0002", "topicName": "最大值", "id": 102,
+                 "quesTypeId": 5},
+            ],
+            5003: [
+                {"score": 100, "topicId": "A0100", "topicName": "图论基础", "id": 105,
+                 "quesTypeId": 5},
+            ],
+        }
+        self.works: dict[int, list[dict]] = {
+            1002: [{
+                "workid": 6001, "workName": "17_作业", "createTime": "2026-12-23 12:00:00",
+                "endTime": "2027-01-01 08:00:00", "sum": 2, "crater": "测试老师",
+            }],
+        }
+        self.work_questions: dict[int, list[dict]] = {
+            6001: [
+                {"score": "100", "topicId": "A0003", "topicName": "排序", "id": 103,
+                 "quesTypeId": 5},
+                {"score": "100", "topicId": "A0647", "topicName": "区间和为K", "id": 107,
+                 "quesTypeId": 5},
+            ],
+        }
+        self.test_details: dict[int, dict] = {}
+        self.work_details: dict[int, dict] = {}
+        self.next_test_id = 7001
+        self.next_work_id = 8001
+        self.fail_add_topics = False
+        self.fail_create = False
+        self.auth_token = TOKEN
+
+    # -- helpers --
+    def find_question(self, qid: int):
+        for q in self.questions:
+            if q["id"] == int(qid):
+                return q
+        return None
+
+    def add_test(self, payload: dict) -> dict:
+        tid = self.next_test_id
+        self.next_test_id += 1
+        rec = {
+            "id": tid,
+            "testClassroom": payload.get("testClassroom"),
+            "testName": payload.get("testName"),
+            "testType": payload.get("testType"),
+            "testCreatetime": payload.get("testCreatetime"),
+            "testEndtime": payload.get("testEndtime"),
+            "testAnswerStartShowtime": payload.get("testAnswerStartShowtime"),
+            "testAnswerEndShowtime": payload.get("testAnswerEndShowtime"),
+            "testDescribe": payload.get("testDescribe"),
+        }
+        self.test_details[tid] = rec
+        self.test_questions[tid] = []
+        item = {
+            "testid": tid, "testName": rec["testName"],
+            "createTime": rec["testCreatetime"], "endTime": rec["testEndtime"],
+            "sum": 0, "crater": "测试老师",
+        }
+        self.tests.setdefault(int(payload.get("testClassroom") or 0), []).append(item)
+        return {"testId": tid}
+
+    def add_work(self, payload: dict) -> int:
+        wid = self.next_work_id
+        self.next_work_id += 1
+        rec = {
+            "id": wid,
+            "workClassroom": payload.get("workClassroom"),
+            "workName": payload.get("workName"),
+            "workCreatetime": payload.get("workCreatetime"),
+            "workEndtime": payload.get("workEndtime"),
+            "workAnswerStartShowtime": payload.get("workAnswerStartShowtime"),
+            "workAnswerEndShowtime": payload.get("workAnswerEndShowtime"),
+            "workDescribe": payload.get("workDescribe"),
+        }
+        self.work_details[wid] = rec
+        self.work_questions[wid] = []
+        item = {
+            "workid": wid, "workName": rec["workName"],
+            "createTime": rec["workCreatetime"], "endTime": rec["workEndtime"],
+            "sum": 0, "crater": "测试老师",
+        }
+        self.works.setdefault(int(payload.get("workClassroom") or 0), []).append(item)
+        return wid
+
+
+def make_handler(state: FakeState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_a):  # 静音
+            pass
+
+        def _send(self, obj, status=200):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _record(self, method, path, query, body=None):
+            state.requests.append({"method": method, "path": path,
+                                   "query": query, "body": body})
+
+        def _handle(self, method: str):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path.startswith("/tiku"):
+                path = path[len("/tiku"):] or "/"
+            query = {k: v[-1] for k, v in parse_qs(parsed.query).items()}
+            body = None
+            if method == "POST":
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    body = json.loads(raw.decode("utf-8") or "{}")
+                except ValueError:
+                    body = None
+            self._record(method, path, query, body)
+
+            if path == "/api/profile":
+                return self._send({"code": 200, "msg": "success",
+                                   "data": {"csrftoken": "csrf-test"}})
+            if path == "/login/loginByPassword":
+                return self._send({"code": 200, "msg": "success", "data": {
+                    "tokenValue": state.auth_token, "sessionid": "sid-test",
+                    "csrftoken": "csrf-test", "role": "teacher", "id": 487}})
+
+            # 其余端点要 satoken
+            if self.headers.get("satoken") != state.auth_token:
+                return self._send({"code": 500, "msg": "未能读取到有效Token", "data": None})
+
+            if path == "/classroomAdmin/getClass":
+                page = int(query.get("page") or 1)
+                ps = int(query.get("pageSize") or 20)
+                search = str(query.get("search") or "")
+                recs = [c for c in state.classes
+                        if (not search) or (search in c["classroomName"])
+                        or (search == str(c["id"]))]
+                total = len(recs)
+                start = (page - 1) * ps
+                return self._send({"code": 200, "msg": "success",
+                                   "data": {"records": recs[start:start + ps], "total": total}})
+            if path == "/classroomTeacher/getByRoomId":
+                cid = int(query.get("classId") or 0)
+                rec = next((c for c in state.classes if c["id"] == cid), None)
+                if not rec:
+                    return self._send({"code": 0, "msg": "班级不存在", "data": None})
+                # 照真机：这个详情接口的 weeks/haveTime/startTime 是 None
+                brief = {k: rec.get(k) for k in rec}
+                brief.update({"weeks": None, "haveTime": None, "startTime": None})
+                return self._send({"code": 200, "msg": "success", "data": brief})
+
+            if path == "/student/getAllTest":
+                cid = int(query.get("classId") or 0)
+                lst = state.tests.get(cid, [])
+                return self._send({"code": 200, "msg": "success",
+                                   "data": {"list": lst, "total": len(lst)}})
+            if path == "/student/getAllWork":
+                cid = int(query.get("classId") or 0)
+                lst = state.works.get(cid, [])
+                return self._send({"code": 200, "msg": "success",
+                                   "data": {"list": lst, "total": len(lst)}})
+            if path == "/student/getTestList":
+                tid = int(query.get("testId") or 0)
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.test_questions.get(tid, [])})
+            if path == "/student/getWorkList":
+                wid = int(query.get("workId") or 0)
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.work_questions.get(wid, [])})
+            if path == "/teacher/getClassTestList":
+                tid = query.get("testId")
+                if tid:
+                    return self._send({"code": 200, "msg": "success",
+                                       "data": state.test_questions.get(int(tid), [])})
+                return self._send({"code": 200, "msg": "success", "data": []})
+            if path == "/test/getTestDetailById":
+                tid = int(query.get("testId") or 0)
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.test_details.get(tid, {})})
+            if path == "/workTeacher/workAllTopic":
+                wid = int(query.get("workId") or 0)
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.work_questions.get(wid, [])})
+            if path == "/workTeacher/updateWorkById":
+                wid = int(query.get("workId") or 0)
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.work_details.get(wid, {})})
+
+            if path == "/questionTk/getPage":
+                b = body or {}
+                title = str(b.get("title") or "").lower()
+                page = int(b.get("page") or 1)
+                ps = int(b.get("pageSize") or 10)
+                recs = [q for q in state.questions
+                        if (not title) or title in q["displayId"].lower()
+                        or title in q["title"].lower()]
+                start = (page - 1) * ps
+                return self._send({"code": 200, "msg": "success",
+                                   "data": {"records": recs[start:start + ps],
+                                            "total": len(recs)}})
+
+            if path == "/teacher/addTest":
+                if state.fail_create:
+                    return self._send({"code": 500, "msg": "网络出现错误，请刷新界面!",
+                                       "data": None})
+                data = state.add_test(body or {})
+                return self._send({"code": 200, "msg": "成功", "data": data})
+
+            if path == "/teacher/addClassTestList":
+                if state.fail_add_topics:
+                    return self._send({"code": 500, "msg": "网络出现错误，请刷新界面!",
+                                       "data": None})
+                for it in (body or {}).get("list") or []:
+                    tid = int(it.get("theListId") or 0)
+                    q = state.find_question(int(it.get("questionId") or 0)) or {}
+                    state.test_questions.setdefault(tid, []).append({
+                        "score": int(it.get("score") or 100),
+                        "topicId": q.get("displayId", ""),
+                        "topicName": q.get("title", ""),
+                        "id": int(it.get("questionId") or 0),
+                        "quesTypeId": it.get("quesTypeId"),
+                    })
+                return self._send({"code": 200, "msg": "成功", "data": "添加成功"})
+
+            if path == "/workTeacher/updateWork":
+                if state.fail_create:
+                    return self._send({"code": 500, "msg": "网络出现错误，请刷新界面!",
+                                       "data": None})
+                wid = state.add_work(body or {})
+                return self._send({"code": 200, "msg": "成功", "data": wid})
+
+            if path == "/workTeacher/addTWorkTopic":
+                if state.fail_add_topics:
+                    return self._send({"code": 500, "msg": "网络出现错误，请刷新界面!",
+                                       "data": None})
+                for it in (body or {}).get("list") or []:
+                    wid = int(it.get("raceListId") or 0)
+                    q = state.find_question(int(it.get("topicListId") or 0)) or {}
+                    state.work_questions.setdefault(wid, []).append({
+                        "score": str(it.get("score") or 100),
+                        "topicId": q.get("displayId", ""),
+                        "topicName": q.get("title", ""),
+                        "id": int(it.get("topicListId") or 0),
+                        "quesTypeId": it.get("quesTypeId"),
+                    })
+                return self._send({"code": 200, "msg": "成功", "data": "添加成功"})
+
+            return self._send({"code": 404, "msg": f"unknown path: {path}", "data": None},
+                              status=404)
+
+        def do_GET(self):
+            self._handle("GET")
+
+        def do_POST(self):
+            self._handle("POST")
+
+    return Handler
+
+
+class FakeAscServer:
+    def __init__(self, state: FakeState | None = None):
+        self.state = state or FakeState()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.state))
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.port = self.httpd.server_address[1]
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/tiku"
+
+    def start(self) -> "FakeAscServer":
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *_exc):
+        self.stop()
+
+
+if __name__ == "__main__":
+    srv = FakeAscServer().start()
+    print(srv.base_url)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        srv.stop()

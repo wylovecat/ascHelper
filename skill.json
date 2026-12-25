@@ -1,0 +1,42 @@
+{
+  "name": "asc-teacher-helper",
+  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级、创建班测或作业、按指定题目或同课程已上过班级的题目组题。",
+  "version": "0.1.0",
+  "keywords": [
+    "爱思创",
+    "aisichuang",
+    "教师助手",
+    "班测",
+    "课堂练习",
+    "家庭作业",
+    "布置作业",
+    "同课程"
+  ],
+  "entry": "SKILL.md",
+  "resources": {
+    "references": [
+      "references/endpoints.md",
+      "references/class-test-work-write-api.md"
+    ],
+    "scripts": [
+      "scripts/asc_api.py",
+      "scripts/schedule.py",
+      "scripts/assign.py"
+    ]
+  },
+  "requires": {
+    "python": [],
+    "network": [
+      "www.aisichuang.net"
+    ]
+  },
+  "changelog": [
+    {
+      "version": "0.1.0",
+      "notes": [
+        "首版：功能 1 布置班级课堂练习 / 作业（find-class / plan / apply / add-questions / list），30 项离线回归",
+        "补充班测/作业写接口静态逆向记录（addTest / addClassTestList / updateWork / addTWorkTopic）"
+      ]
+    }
+  ]
+}

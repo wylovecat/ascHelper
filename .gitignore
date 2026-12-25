@@ -1,0 +1,4 @@
+.box-agent/
+__pycache__/
+*.pyc
+.DS_Store
