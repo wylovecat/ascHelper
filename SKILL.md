@@ -1,6 +1,6 @@
 ---
 name: asc-teacher-helper
-description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。功能 2：增加复习题单（节假日/学期末额外复习题单）——同课程有复习题单则复用，否则从本班历史班测/作业每讲抽 1~2 题。触发：布置班测/课堂练习/测试/作业、加复习题单/总复习/假期复习/期末复习题单、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、登录爱思创教师账号或首次使用缺少凭据等。
+description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。功能 2：增加复习题单（节假日/学期末额外复习题单）——同课程有复习题单则复用，否则从本班历史班测/作业每讲抽 1~2 题。功能 3：生成有强度的题目测试数据——基于题面与样例用 DataMaker 重新生成标程、规划、错解、生成器/校验器并做对拍、杀伤率与质量门禁验证；只保留生成器源码，不把完整测试数据放进同步盘。触发：布置班测/课堂练习/测试/作业、加复习题单/总复习/假期复习/期末复习题单、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、登录爱思创教师账号或首次使用缺少凭据等。
 keywords:
   [
     爱思创,
@@ -21,7 +21,17 @@ keywords:
     登录,
     登录爱思创,
     首次登录,
-    教学工作
+    教学工作,
+    生成题目数据,
+    测试数据,
+    造数据,
+    加强数据,
+    数据强度,
+    生成器,
+    gen.cpp,
+    标程,
+    校验器,
+    DataMaker
   ]
 metadata:
   user_visible: true
@@ -31,7 +41,8 @@ metadata:
 
 > 适用：爱思创（aisichuang.net）平台上的教师日常教学工作。
 > 接口依据：`references/endpoints.md`（teacherHelper 接口文档快照，2026-12-25）
-> + `references/class-test-work-write-api.md`（**班测 / 作业 写接口**补充，2026-12-25 静态逆向）。
+> + `references/class-test-work-write-api.md`（**班测 / 作业 写接口**补充，2026-12-25 静态逆向）
+> + `references/problem-data-generation.md`（**强测试数据生成流程/质量门禁**，2026-12-28）。
 
 ## 功能清单
 
@@ -40,7 +51,8 @@ metadata:
 | 0 | 登录 / 首次登录（本机浏览器登录页） | ✅ 已实现 | `scripts/asc_api.py login` |
 | 1 | 布置班级课堂练习（班测）/ 家庭作业 | ✅ 已实现 | `scripts/assign.py` |
 | 2 | 增加复习题单（长假 / 学期末额外复习题单） | ✅ 已实现 | `scripts/assign.py --kind review` |
-| 3+ | （随使用后续添加） | — | 见文末「扩展约定」 |
+| 3 | 生成有强度的题目测试数据（DataMaker 重建） | ✅ 已实现 | `scripts/gen_data.py` |
+| 4+ | （随使用后续添加） | — | 见文末「扩展约定」 |
 
 ---
 
@@ -275,7 +287,83 @@ python scripts/assign.py apply --kind review --class-id <ID> --date 2027-01-02 \
 
 ---
 
-## 3. 坑与边界（必须遵守）
+## 3. 功能 3：生成有强度的题目测试数据
+
+适用：为一道题生成/重建一套**有强度、可验证、可复现**的测试数据，或补强已有题目的数据。
+典型说法：“给 A0645 造一套有强度的数据”“重新生成这道题的数据和生成器”“旧 gen/std 太弱，重做一套”。
+
+### 3.1 两种执行模式
+
+**优先：会话内 agent 驱动（使用当前会话模型，不额外调用 LLM API）**
+
+在对话中说“给某题造数据/重建数据”时，由当前会话的 agent（当前所用模型）亲自完成
+std/规划/错解/gen/validator/brute 的生成，再用 CLI 在本地跑编译与质量验证：
+
+```bash
+# ① 准备：建 DataMaker 工作区、导入题面样例（不调用外部模型）
+python scripts/gen_data.py --phase prepare --code A0645 \
+  --statement "/path/to/statement.md" --samples "/path/to/samples" \
+  --out "/path/to/out/A0645" --time-limit 1000
+
+# ② 当前会话 agent 用当前模型读取题面/样例/参考，写这些文件到 <out>/agent/：
+#    std.cpp、plan.json、gen.cpp、validator.cpp（SPJ 加 checker.cpp；建议再写 brute.cpp）
+#    参考：references/problem-data-generation.md 与 DataMaker prompts
+
+# ③ 本地验证：编译 + 主流程 + 对拍 + 杀伤率 + 质量门禁（不调用外部模型）
+python scripts/gen_data.py --phase check --code A0645 --out "/path/to/out/A0645"
+# 若返回失败，看输出/rebuild.json 诊断，在当前会话继续修复源码后重跑 ③
+```
+
+- 会话内驱动时无需 `MAGPIE_GATEWAY_KEY`，模型 = 当前会话模型；CLI 只负责工作区、
+  编译、评测和落盘。
+- `check` 成功后只把源码写入 `<out>/generator/`，并生成 `<out>/rebuild.json`；
+  完整 `.in/.ans` 留在本地 DataMaker 工作区，不进同步盘。
+- 若 agent 希望验证标程/生成器试跑，可反复执行 `check`；`check` 只读 `<out>/agent/`
+  源码，不会修改 `generator/` 里已有的通过版本，除非本次验证通过后覆盖。
+
+**备选：headless 自动流水线（批量/无人值守）**
+
+```bash
+python scripts/gen_data.py --code A0645 \
+  --statement "/path/to/statement.md" --samples "/path/to/samples" \
+  --out "/path/to/out/A0645" --time-limit 1000
+# SPJ / 答案不唯一的题加 --special-judge；题面自带样例可省略 --samples
+```
+
+- LLM 配置：环境变量 `MAGPIE_GATEWAY_KEY`（或 `~/.dsh/.env` 里的同名项）+
+  `DMAKER_LLM_BASE_URL`（默认 `http://127.0.0.1:3425/v1`）。主模型
+  `auto/deepseek-v4.1-flash`（DeepSeek V4.1 Flash OCG），失败备选
+  `neartoken/deepseek-flash`；主模型失败冷却 180s，期间直接走备选。
+- 依赖本地 `DataMakerHelper`：默认找环境变量 `DATAMAKER_HOME`，或与 ascHelper 同级的
+  `../DataMakerHelper`，也可 `--dmh` 指定。实际流水线使用它的虚拟环境 Python（`DATAMAKER_PYTHON` 可覆盖）。
+- 两种模式都不向爱思创/OJ 站点发写请求；只改本地 DataMaker 工作区和 `--out` 目录。
+
+### 3.2 流程（两种模式同口径，按顺序）
+
+1. **读取题面与样例**：提取全部样例（`--samples` 目录优先，否则解析题面代码块）。
+2. **重新生成标程 `std.cpp`**：不沿用旧标程；用样例自检，输出不一致/编译失败/超时则带诊断修复（最多 3 轮）。
+3. **重新生成测试点规划**：归纳数据范围、边界、题型特征、常见错解与部分分子任务（子任务点序号越界时去掉分组）。
+4. **生成错解军火库**：按规划生成 3–5 个典型错解，用于后续杀伤率评测。
+5. **生成生成器/校验器/对拍解**：`gen.cpp`、`validator.cpp`、`brute.cpp`（SPJ 加 `checker.cpp`），编译失败按诊断修复或重生成。
+6. **运行验证**：DataMaker 主流程（生成→校验→标程）→ 暴力对拍 → 杀伤率评测 → 质量门禁；
+   若因分组约束导致非法，自动去分组按全局约束重跑一次。
+7. **保存可重建源码**：只写 `<out>/generator/{gen.cpp,std.cpp,validator.cpp,checker.cc,brute.cpp,plan.json}`
+   和 `<out>/rebuild.json`；**完整 `.in/.ans` 不写入同步盘**，需要时按源码再生成。
+
+会话内驱动模式下，第 2–5 步由当前会话 agent 用当前模型完成，第 6–7 步由 `--phase check` 本地完成。
+
+### 3.3 验收口径（硬性）
+
+- 样例全部通过；校验器不判非法；标程全部点在时限内（建议 ≤ 70% 时限）。
+- 对拍一致（跳过暴力超时不算不一致）；质量门禁 `quality_gate.ok=true`。
+- 杀伤率目标 100%；未全杀（例如 80%）属于待补强，记录后不要宣称强数据。
+- 旧 `gen.cpp`/`std.cpp` 自动归档（默认 `~/.config/asc-helper/problem-data-legacy/<题号>/`），
+  不覆盖前先保留；外部权威真题（NOIP/CSP/NOI/IOI/USACO/GESP/蓝桥杯等）保留原始完整数据，
+  不做样例化替换；确认前不动 OJ/站点数据。
+
+---
+
+## 4. 坑与边界（必须遵守）
 
 - `find-class` 的 `suggestions`（同一天不同时间段/邻近日期/相近课程）只作提示，**不要自动替老师改日期或班级**；确认后再走 `plan`/`apply`。
 - `--kind both` 写入时两项独立，失败一项时保留已成功项并按 `results` / `createdId` 续跑，**不要整组重放提交**。
@@ -290,10 +378,13 @@ python scripts/assign.py apply --kind review --class-id <ID> --date 2027-01-02 \
 - 全局限速：单请求 0.15s 节流已在 `AscClient` 里；翻页 `pageSize ≤ 50`。
 - 不要把班记录整条打印出来：里面有 `classroomPassword`、`classroomBulletin` 等，`assign.py` 只输出安全字段，自己拼消息时也别带。
 - 不显示 token / 密码 / `ASC_AUTH_JSON` 原文。
+- 功能 3 在会话中默认用「当前会话 agent 驱动」：先 `--phase prepare`，由当前模型写 `<out>/agent/` 源码，再 `--phase check` 本地验证；不要为了跑 CLI 另外配置/切换模型。批量/无人值守才用 headless 模式。
+- 功能 3 只保留生成器源码（`gen.cpp`/`std.cpp`/`validator.cpp`/`brute.cpp`/`plan.json`），不要保存完整 `.in/.ans` 到同步盘；旧 `gen.cpp`/`std.cpp` 必须重新生成，不能直接沿用。
+- 外部权威真题保留原始完整测试数据（旧数据不确认前不动）；需要替换 OJ 数据时必须先完成生成器还原验证并由用户明确确认。
 
 ---
 
-## 4. 命令速查
+## 5. 命令速查
 
 > 平台：Windows 用 `python`；Linux/macOS 通常用 `python3`（下方示例的 `python` 按平台替换）。
 
@@ -315,6 +406,11 @@ python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27 --
 python scripts/assign.py apply --kind both --class-id 11749 --date 2027-01-02 --time 08:30-11:30 --follow-ref-style
 python scripts/assign.py apply --kind review --class-id 11749 --date 2027-01-02 --per-lesson 2
 python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 --apply
+
+python scripts/gen_data.py --phase prepare --code A0645 --statement path/statement.md --samples path/samples --out out/A0645
+python scripts/gen_data.py --phase check   --code A0645 --out out/A0645          # 当前会话模型生成后本地验证
+python scripts/gen_data.py --code A0645 --statement path/statement.md --samples path/samples --out out/A0645 --time-limit 1000  # headless 自动流水线
+python scripts/gen_data.py --code A0645 --statement path/statement.md --out out/A0645 --special-judge
 ```
 
 可选环境变量：`ASC_AUTH_JSON`、`ASC_AUTH_FILE`、`ASC_BASE_URL`（测试用）、`ASC_PHONE`/`ASC_PASSWORD`（不推荐）。
@@ -322,7 +418,7 @@ python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 
 
 ---
 
-## 5. 扩展约定（功能 3+ 以后加）
+## 6. 扩展约定（功能 4+ 以后加）
 
 1. 先在 `references/` 记清新接口（参数、返回、可信度：验证✅ / 静态逆向⚠️）。
 2. 在 `scripts/asc_api.py` 加最小封装，在 `scripts/assign.py`（或新脚本）加子命令。

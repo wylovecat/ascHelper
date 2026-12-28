@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
-  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级（支持上午/下午/晚上等口语时间、--lesson 课次筛选与邻近日期候选提示）、按教学记录校正实际课次、创建班测或作业、按指定题目或同课程同讲参考组题，可继承历史命名风格并在写入前防同名重复；支持 --kind both 一次布置课堂练习+作业与 --summary 精简输出。功能 2：增加复习题单（长假/学期末额外复习题单）——同课程有复习题单则复用其题目，否则从本班历史班测/作业中按讲次每讲抽 1~2 题。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
-  "version": "0.6.1",
+  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级（支持上午/下午/晚上等口语时间、--lesson 课次筛选与邻近日期候选提示）、按教学记录校正实际课次、创建班测或作业、按指定题目或同课程同讲参考组题，可继承历史命名风格并在写入前防同名重复；支持 --kind both 一次布置课堂练习+作业与 --summary 精简输出。功能 2：增加复习题单（长假/学期末额外复习题单）——同课程有复习题单则复用其题目，否则从本班历史班测/作业中按讲次每讲抽 1~2 题。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。功能 3：生成有强度的题目测试数据——基于题面与样例，用本地 DataMaker 重新生成标程、测试点规划、错解、生成器/校验器/对拍解并跑对拍、杀伤率和质量门禁；只保留生成器源码，不保存完整测试数据；外部真题保留原始完整数据；支持当前会话 agent 驱动（--phase prepare/check，用当前会话模型生成源码、CLI 本地验证，不额外调外部模型）与 headless 自动流水线两种模式",
+  "version": "0.7.1",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -17,18 +17,30 @@
     "同课程",
     "登录",
     "爱思创登录",
-    "首次登录"
+    "首次登录",
+    "生成题目数据",
+    "测试数据",
+    "造数据",
+    "加强数据",
+    "数据强度",
+    "生成器",
+    "gen.cpp",
+    "标程",
+    "校验器",
+    "DataMaker"
   ],
   "entry": "SKILL.md",
   "resources": {
     "references": [
       "references/endpoints.md",
-      "references/class-test-work-write-api.md"
+      "references/class-test-work-write-api.md",
+      "references/problem-data-generation.md"
     ],
     "scripts": [
       "scripts/asc_api.py",
       "scripts/schedule.py",
-      "scripts/assign.py"
+      "scripts/assign.py",
+      "scripts/gen_data.py"
     ]
   },
   "requires": {
@@ -38,6 +50,23 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.7.1",
+      "notes": [
+        "gen_data.py 新增当前会话 agent 驱动模式：--phase prepare 建工作区/导入题面样例，当前会话模型写 <out>/agent/{std.cpp,plan.json,gen.cpp,validator.cpp,brute.cpp,checker.cpp}，--phase check 本地编译+主流程+对拍+杀伤率+质量门禁，不调用外部 LLM/无需网关 key",
+        "保留 headless 自动流水线模式（CLI 调网关模型，主 auto/deepseek-v4.1-flash + 备选 neartoken/deepseek-flash）供批量/无人值守",
+        "SKILL.md/README.md 更新：对话中优先使用当前会话模型驱动；references/problem-data-generation.md 补充两种模式命令与会话内生成约定；离线回归扩充到 66 项"
+      ]
+    },
+    {
+      "version": "0.7.0",
+      "notes": [
+        "新增功能 3：生成有强度的题目测试数据（scripts/gen_data.py）——给定题面/样例重新生成 std.cpp、测试点规划（含错解与子任务）、gen.cpp、validator.cpp、brute.cpp（SPJ 加 checker.cpp），跑 DataMaker 主流程、对拍、杀伤率和质量门禁",
+        "强数据口径：不从旧 gen.cpp/std.cpp 延续，主模型 auto/deepseek-v4.1-flash（冷却熔断+失败切 neartoken/deepseek-flash），子任务点序号越界自动去分组并按全局约束重跑，失败写诊断",
+        "只保留可重建源码到 generator/ 与 rebuild.json，不把完整 .in/.ans 放入同步盘；外部权威真题保留原始完整数据；不向 OJ/爱思创站点发写请求",
+        "新增 references/problem-data-generation.md 与 tests/test_gen_data.py 离线回归；更新 SKILL.md、README.md、skill.json"
+      ]
+    },
     {
       "version": "0.6.1",
       "notes": [
