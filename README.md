@@ -10,6 +10,7 @@
 |---|---|---|
 | 0 | 登录 / 首次登录 | 打开本机浏览器登录页，教师手动输入手机号和密码；保存凭据并继续原任务 |
 | 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 校正实际课次 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程同讲的题）；可继承历史命名风格、写前防同名重复；支持口语时间段/口语课次筛选、邻近日期候选提示、一次生成并写入「课堂练习+作业」（`--kind both`）和 `--summary` 精简输出 |
+| 2 | 增加复习题单（长假 / 学期末） | `--kind review`：额外创建一份家庭作业形式的复习题单；同课程已有复习题单则直接复用题目，否则从本班历史班测/作业中按讲次每讲抽 1~2 题（默认 2，`--per-lesson` 可调），优先抽课堂练习中的模板题，并记录每讲抽题来源与不足提醒 |
 
 后续功能按使用需要追加。
 
@@ -24,7 +25,7 @@ references/
 scripts/
   asc_api.py                          # 接口客户端（标准库；本机浏览器登录页 / 节流 / 错误分类）
   schedule.py                         # 班级时间匹配 / 课次推算（纯函数）
-  assign.py                           # 功能 1 CLI：find-class / plan / apply / add-questions / list
+  assign.py                           # 功能 1/2 CLI：find-class / plan / apply / add-questions / list（--kind review）
 tests/
   fake_asc.py                         # 本地假站点（离线回归，不触达真实站点）
   test_assign.py                      # 业务主流程回归
@@ -44,6 +45,8 @@ python scripts/assign.py find-class --date 2026-12-27 --time 13:30
 python scripts/assign.py plan --kind test --class-id 12851 --date 2026-12-27
 # 课堂练习 + 作业一次出方案（--summary 精简输出，不展开落库模板）
 python scripts/assign.py plan --kind both --class-id 11749 --date 2027-01-02 --time 08:30-11:30 --follow-ref-style --summary
+# 额外复习题单：同课程有参考则复用，否则本班历史每讲抽 1~2 题
+python scripts/assign.py plan --kind review --class-id 11749 --date 2027-01-02 --per-lesson 2 --summary
 
 # 4) 老师确认后落库
 python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27
@@ -58,6 +61,8 @@ python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27
 没有指定题目时，`plan` 会自动从「同课程、已上过同一课次」的班级里找对应的班测/作业作参考；多个候选时优先名称明确同讲、其次与目标班同一时间段、再按日期最近，并在 `reference.sameTimeSlot` / `candidatesConsidered` 记录比较理由。
 也可以 `--questions "A0647,A0655"` 指定题目，或 `--ref-class-id/--ref-test-id` 指定参考。
 `plan`/`apply` 传 `--lesson N` 可校验老师口述课次，与推算不一致时在 `warnings` 和结构化 `ambiguity` 中提示；`--kind both` 一次生成/写入课堂练习和作业，单边失败时返回 `partial`、`results`、`failedKind`、`createdId` 供只续跑失败项。
+
+增加复习题单用 `--kind review --class-id <ID> --date <日期>`：先在其他同课程班级的作业/班测中找名称含「题单/总复习/国庆复习/期末复习」或“复习且无讲次编号”的复习题单并复用题目（自动排除普通 `14_复习`，需要时用 `--ref-work-id` 显式指定）；没有参考时从本班此前创建的班测/作业按名称里的讲次分组，每讲按 `--per-lesson 1|2`（默认 2）抽题：先优先挑课堂练习（班测）里标题含“模板/模版”的模板题，不足名额再用最近作业优先、班测补的兜底顺序，全局去重。`reviewSelection.templateFirst=true`，`reviewSelection.lessons` 列出每讲抽到的题与来源，题目元数据含 `lessonNo/sourceKind/sourceId/sourceName/templateQuestion`。默认名称 `复习题单MMDD`，名称/描述、时间窗规则与家庭作业一致，可用 `--follow-ref-style` 继承参考名称/描述（显式参数优先）。复习题单允许在学期最后一讲或结束后创建。
 
 课次先尝试用本班已有班测/作业名称里的讲次编号校正，自然周 `startTime + weeks` 只是名义值（节假日停课会让它偏大）；
 结果看 `plan["progress"]` 与 `warnings`。证据不足会标 `needsReview`，不会猜课次或盲目写入。
@@ -80,7 +85,7 @@ Windows 下用 UTF-8 模式运行（否则子进程可能按 GBK 解码 UTF-8 �
 PYTHONUTF8=1 python -m unittest discover -s tests -v
 ```
 
-全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。共 56 项（含 5 项登录页回归），覆盖口语时间段/相对日期、邻近日期候选、课堂练习+作业 both、summary 精简输出、冲突引导和同时间段优先参考；
+全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。共 62 项（含 5 项登录页回归），覆盖口语时间段/相对日期、邻近日期候选、课堂练习+作业 both、summary 精简输出、冲突引导、同时间段优先参考，以及复习题单的同课程复用、本班按讲抽题（含课堂练习模板题优先）与写入；
 Windows 上已跳过 POSIX `0600` 权限位断言。
 
 ## 已知边界
@@ -94,6 +99,7 @@ Windows 上已跳过 POSIX `0600` 权限位断言。
   依赖教师按既有习惯命名；证据不足时需显式核对并用 `--name`、`--questions/--ref-*` 出方案。
 - 自动参考优先选同课程班“名称编号等于目标讲次且创建早于目标日”的记录；多个候选时按「同时间段优先 → 日期最近」排序，只有名称无法提供编号证据时才回退旧日期法。
 - `find-class` 的 `suggestions` 只是提示，不会自动改日期/班级；日期口语词（本周六/下周六/裸周六）会给出歧义/跨年提示，仍需老师确认。
+- 复习题单自动参考不会把普通第 N 讲作业（`14_复习`）当通用复习题单；需要时显式 `--ref-work-id/--ref-test-id`；`--kind review` 仅用于额外复习题单，允许 completed 班级创建是特性。
 - `--follow-ref-style` 继承命名风格的参考项必须可读；`--allow-duplicate` 只应作为老师明确要求同名时的逃生口。
 - 登录页只监听 `127.0.0.1`，并带有一次性路径 token；请勿转发地址。登录成功或超时后登录页进程会关闭。
 

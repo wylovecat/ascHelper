@@ -1,6 +1,6 @@
 ---
 name: asc-teacher-helper
-description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。触发：布置班测/课堂练习/测试/作业、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、登录爱思创教师账号或首次使用缺少凭据等。
+description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。功能 2：增加复习题单（节假日/学期末额外复习题单）——同课程有复习题单则复用，否则从本班历史班测/作业每讲抽 1~2 题。触发：布置班测/课堂练习/测试/作业、加复习题单/总复习/假期复习/期末复习题单、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、登录爱思创教师账号或首次使用缺少凭据等。
 keywords:
   [
     爱思创,
@@ -13,6 +13,10 @@ keywords:
     布置作业,
     加题,
     同课程,
+    复习题单,
+    总复习,
+    假期复习,
+    期末复习,
     班级,
     登录,
     登录爱思创,
@@ -35,7 +39,8 @@ metadata:
 |---|---|---|---|
 | 0 | 登录 / 首次登录（本机浏览器登录页） | ✅ 已实现 | `scripts/asc_api.py login` |
 | 1 | 布置班级课堂练习（班测）/ 家庭作业 | ✅ 已实现 | `scripts/assign.py` |
-| 2+ | （随使用后续添加） | — | 见文末「扩展约定」 |
+| 2 | 增加复习题单（长假 / 学期末额外复习题单） | ✅ 已实现 | `scripts/assign.py --kind review` |
+| 3+ | （随使用后续添加） | — | 见文末「扩展约定」 |
 
 ---
 
@@ -229,10 +234,52 @@ python scripts/assign.py list --kind test --class-id <ID> --json
 
 ---
 
-## 2. 坑与边界（必须遵守）
+## 2. 功能 2：增加复习题单（长假 / 学期末）
+
+适用：节假日放长假或学期结束时，除了正常作业以外额外增加一份复习题单。
+站点对象是 **家庭作业（work）**，所以落库接口为 `/workTeacher/updateWork` + `/workTeacher/addTWorkTopic`。
+
+### 2.1 命令
+
+```bash
+python scripts/assign.py plan --kind review --class-id <ID> --date 2027-01-02 \
+  [--time 08:30-11:30] [--per-lesson 2] [--follow-ref-style] [--from-history] [--summary] --json
+python scripts/assign.py apply --kind review --class-id <ID> --date 2027-01-02 \
+  [--per-lesson 2] [--follow-ref-style] --json
+```
+
+- `--kind review`（别名 复习/复习题单/题单）：创建额外复习题单。
+- `plan` 只读；必须先把方案给老师确认，再同参数改 `apply`。
+- `--per-lesson 1|2`：无同课程参考时每讲抽取 1~2 题（默认 2，其他值报错）。
+- `--from-history`：跳过同课程参考，直接从本班历史班测/作业按讲抽题。
+- `--ref-work-id` / `--ref-test-id` / `--ref-class-id`：显式指定参考；`--questions` 仍可全量手动指定。
+- `--summary`：省略落库 payload 和逐题完整结构，保留 `reviewSelection`。
+
+### 2.2 题目来源（自动两步）
+
+1. **同课程参考复用**：在其他同课程班级（排除本班，可用 `--ref-class-id` 指定）的已有作业/班测中找复习题单。
+   - 认这类名称：含「题单 / 总复习 / 期末复习 / 期中复习 / 国庆复习 / 寒假复习 / 暑假复习 / 假期复习 / 长假复习 / 阶段复习 / 巩固复习」，或含「复习」且 **不含可解析的讲次编号**。普通第 N 讲作业如 `14_复习` **不算通用复习题单**；确实要复用它请显式 `--ref-work-id`。
+   - 只参考目标日（含当天）之前创建的题单；多个候选优先：强/题单标记 → 与目标班同一时间段 → 创建日期更近 → 作业优先于班测。
+   - 命中后直接复用其题目（`reference.kind` 为 work/test，`reviewSelection.mode=reference`）；`candidatesConsidered` 记录候选理由。要沿用它名称/描述时加 `--follow-ref-style`（显式 `--name/--describe` 优先）。
+2. **本班历史按讲抽题**：没有同课程参考（或传了 `--from-history`）时，从本班此前已有的班测/作业（创建日期 ≤ 目标日、名称可解析讲次编号，如 `03_循环` / `14_复习`）按讲次汇总。
+   - 每讲最多抽 `--per-lesson` 题（默认 2）。**优先挑课堂练习（班测）里的模板题**（标题含“模板/模版”，按最近课堂练习倒序、题目原序扫）；模板题不足名额时，再按原兜底顺序补（同一讲优先最近的家庭作业，题不够再用最近课堂练习补）。全局按 `questionId` 去重，重复题跳到下一题。
+   - 每题记录 `lessonNo / sourceKind / sourceId / sourceName / templateQuestion`；`reviewSelection.templateFirst=true`，`reviewSelection.lessons` 给出每讲抽到的题和来源；某讲可用题不足目标数会在 `warnings` 提醒。
+   - 若本班历史里没有任何可解析讲次的题目，会明确报错；可用 `--questions` 或 `--ref-work-id/--ref-test-id` 指定。
+
+### 2.3 命名 / 时间窗 / 写入
+
+- 默认名称 `复习题单MMDD`（按 work 名称规则 1~20 字），默认描述同名称；可用 `--name/--describe`。若同课程参考命中且需要沿用其名称，加 `--follow-ref-style`。
+- 时间窗沿用 work 默认值：主可见从当日下课开始顺延 2 年，答案可见从主可见结束再顺延 2 年；可用 `--visible-start/--visible-end/--answer-start/--answer-end` 覆盖。
+- `apply` 仍做同班 work 同名预检、挂题和回读核验；同班已有同名复习题单时需老师确认后加 `--allow-duplicate`。
+- 复习题单本来就是“额外”布置，允许在最后一讲/学期结束后（`progress.source=completed`）创建；普通作业的 completed/needsReview 写入保护不阻断 review，但仍必须先出 `plan` 给老师确认日期与时间。
+
+---
+
+## 3. 坑与边界（必须遵守）
 
 - `find-class` 的 `suggestions`（同一天不同时间段/邻近日期/相近课程）只作提示，**不要自动替老师改日期或班级**；确认后再走 `plan`/`apply`。
 - `--kind both` 写入时两项独立，失败一项时保留已成功项并按 `results` / `createdId` 续跑，**不要整组重放提交**。
+- 复习题单（`--kind review`）自动参考不把普通第 N 讲作业（如 `14_复习`）当通用复习题单；要复用请显式 `--ref-work-id`。review 允许在 completed 班级（学期结束/长假）创建，**只用于额外复习题单**，不要拿它绕过普通作业的保护。
 - 写接口（`/teacher/addTest`、`/teacher/addClassTestList`、`/workTeacher/updateWork`、
   `/workTeacher/addTWorkTopic`）来自**前端 bundle 静态逆向，尚未真机实测写**；首次用先小范围（一个班）验证。
 - 任何写操作前必须先 `plan` 给用户确认，不能直接 `apply`。
@@ -246,7 +293,7 @@ python scripts/assign.py list --kind test --class-id <ID> --json
 
 ---
 
-## 3. 命令速查
+## 4. 命令速查
 
 > 平台：Windows 用 `python`；Linux/macOS 通常用 `python3`（下方示例的 `python` 按平台替换）。
 
@@ -261,9 +308,12 @@ python scripts/assign.py list --kind test --class-id 12851
 python scripts/assign.py plan  --kind test --class-id 12851 --date 2026-12-27
 python scripts/assign.py plan  --kind test --class-id 11856 --date 2026-12-26 --follow-ref-style   # 继承同讲参考项命名/描述/班测类型
 python scripts/assign.py plan  --kind both --class-id 11749 --date 2027-01-02 --time 08:30-11:30 --follow-ref-style --summary
+python scripts/assign.py plan  --kind review --class-id 11749 --date 2027-01-02 --per-lesson 2 --summary
+python scripts/assign.py plan  --kind review --class-id 12851 --date 2026-12-27 --from-history --per-lesson 1
 python scripts/assign.py plan  --kind work --class-id 12851 --date 2026-12-27 --questions A0647
 python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27 --questions A0647
 python scripts/assign.py apply --kind both --class-id 11749 --date 2027-01-02 --time 08:30-11:30 --follow-ref-style
+python scripts/assign.py apply --kind review --class-id 11749 --date 2027-01-02 --per-lesson 2
 python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 --apply
 ```
 
@@ -272,7 +322,7 @@ python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 
 
 ---
 
-## 4. 扩展约定（功能 2+ 以后加）
+## 5. 扩展约定（功能 3+ 以后加）
 
 1. 先在 `references/` 记清新接口（参数、返回、可信度：验证✅ / 静态逆向⚠️）。
 2. 在 `scripts/asc_api.py` 加最小封装，在 `scripts/assign.py`（或新脚本）加子命令。

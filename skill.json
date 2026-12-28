@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
-  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级（支持上午/下午/晚上等口语时间、--lesson 课次筛选与邻近日期候选提示）、按教学记录校正实际课次、创建班测或作业、按指定题目或同课程同讲参考组题，可继承历史命名风格并在写入前防同名重复；支持 --kind both 一次布置课堂练习+作业与 --summary 精简输出。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
-  "version": "0.5.0",
+  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级（支持上午/下午/晚上等口语时间、--lesson 课次筛选与邻近日期候选提示）、按教学记录校正实际课次、创建班测或作业、按指定题目或同课程同讲参考组题，可继承历史命名风格并在写入前防同名重复；支持 --kind both 一次布置课堂练习+作业与 --summary 精简输出。功能 2：增加复习题单（长假/学期末额外复习题单）——同课程有复习题单则复用其题目，否则从本班历史班测/作业中按讲次每讲抽 1~2 题。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
+  "version": "0.6.1",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -10,6 +10,10 @@
     "课堂练习",
     "家庭作业",
     "布置作业",
+    "复习题单",
+    "总复习",
+    "假期复习",
+    "期末复习",
     "同课程",
     "登录",
     "爱思创登录",
@@ -34,6 +38,24 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.6.1",
+      "notes": [
+        "复习题单无同课程参考时，按讲抽题优先挑选课堂练习（班测）中标题含“模板/模版”的模板题：先扫最近课堂练习的模板题抽满名额，不足再按原顺序（最近家庭作业优先、课堂练习补）补足；全局 questionId 去重不变",
+        "题目与 reviewSelection.lessons 增加 templateQuestion 标记、reviewSelection.templateFirst=true；文档补充优先规则",
+        "离线回归扩充到 62 项（新增同讲有多道课堂练习模板题时优先抽满的回归）"
+      ]
+    },
+    {
+      "version": "0.6.0",
+      "notes": [
+        "新增功能 2：增加复习题单（plan/apply --kind review，别名 复习/复习题单/题单），落在家庭作业（work）对象上，用于节假日长假或学期结束时额外布置复习题单",
+        "题目来源：先在其他同课程班级已有作业/班测中自动寻找复习题单（名称含题单/总复习/国庆复习/期末复习等，或名称含复习且不含可解析讲次编号；自动排除普通第N讲作业 14_复习，可用 --ref-work-id/--ref-test-id 显式指定）并复用其题目；命中时记录 reference.sameTimeSlot/candidatesConsidered 与 reviewSelection.mode=reference",
+        "无同课程参考或传 --from-history 时，从本班此前班测/作业按名称里的讲次分组，每讲按 --per-lesson 1|2（默认 2）抽题：同讲最近作业优先、不足用班测补，全局按 questionId 去重；输出 reviewSelection.lessons 与每题 lessonNo/sourceKind/sourceId/sourceName，某讲不足会给出 warnings",
+        "默认名称 复习题单MMDD、描述同名；遵循 work 时间窗规则（可见/答案各2年）；支持 --name/--describe/--follow-ref-style/--visible-*/--answer-*/--summary；apply 仍同名预检与回读核验；复习题单允许在最后一讲或学期结束后（progress.source=completed）创建",
+        "新增 5 项离线回归（同课程参考复用+命名继承、显式参考覆盖、本班历史按讲抽题/去重/补题/每讲1与非法值、apply写入与课后创建、summary），全量回归扩充到 61 项；更新 SKILL.md、README.md 与 skill.json"
+      ]
+    },
     {
       "version": "0.5.0",
       "notes": [

@@ -38,6 +38,7 @@ KIND_ALIASES = {
     "test": "test", "班测": "test", "课堂练习": "test", "测试": "test",
     "work": "work", "作业": "work", "家庭作业": "work",
     "both": "both", "全部": "both", "两个": "both",
+    "review": "review", "复习": "review", "复习题单": "review", "题单": "review",
 }
 QUES_TYPE_PROGRAMMING = "5"   # 5=编程题 1=单选 2=判断 6=试卷 7=课后练习
 DEFAULT_VISIBLE_YEARS = 2
@@ -52,15 +53,35 @@ class CliError(RuntimeError):
 
 # ---------- 小工具 ----------
 
-def norm_kind(value: str, allow_both: bool = False) -> str:
+def norm_kind(value: str, allow_both: bool = False, allow_review: bool = False) -> str:
     k = KIND_ALIASES.get(str(value or "").strip().lower())
     if k is None:
         k = KIND_ALIASES.get(str(value or "").strip())
     if k == "both" and not allow_both:
         raise CliError(f"这里不支持 --kind both：{value}")
+    if k == "review" and not allow_review:
+        raise CliError(f"这里不支持 --kind review：{value}；复习题单请用 plan/apply --kind review")
     if k is None:
-        raise CliError(f"未知类型：{value}（可用：test/班测/课堂练习 或 work/作业）")
+        raise CliError(
+            f"未知类型：{value}（可用：test/班测/课堂练习、work/作业、plan/apply 的 review/复习题单、both）")
     return k
+
+
+def _api_kind(kind: str) -> str:
+    """站点接口口径：review（复习题单）落成 work（家庭作业）对象。"""
+    return "test" if kind == "test" else "work"
+
+
+def _kind_label(kind: str) -> str:
+    if kind == "test":
+        return "课堂练习（班测）"
+    if kind == "review":
+        return "复习题单"
+    return "家庭作业"
+
+
+def _kind_word(kind: str) -> str:
+    return "班测" if kind == "test" else ("复习题单" if kind == "review" else "作业")
 
 
 def emit(obj: dict, as_json: bool, lines: list[str] | None = None) -> None:
@@ -591,6 +612,330 @@ def read_questions_from_existing(client: AscClient, kind: str, ref_id: int,
     return _questions_from_record_items(raw, score, src + ":student-view")
 
 
+def _same_course_candidates(client: AscClient, target: dict,
+                            ref_class_id=None) -> list[dict]:
+    """同课程的其他班级（可用 --ref-class-id 显式指定）。"""
+    if ref_class_id:
+        return [_get_class_by_id(client, int(ref_class_id))]
+    candidates: list[dict] = []
+    terms = []
+    for t in (sch.course_key(sch.class_name(target)), sch.class_name(target)):
+        if t and t not in terms:
+            terms.append(t)
+    for term in terms:
+        recs = client.all_classes(search=term)
+        candidates = [r for r in recs
+                      if sch.same_course(r, target)
+                      and str(r.get("id")) != str(target.get("id"))
+                      and not _is_delete(r)]
+        if candidates:
+            break
+    if not candidates:
+        recs = client.all_classes()
+        candidates = [r for r in recs
+                      if sch.same_course(r, target)
+                      and str(r.get("id")) != str(target.get("id"))
+                      and not _is_delete(r)]
+    return candidates
+
+
+_REVIEW_STRONG_MARKERS = (
+    "题单", "总复习", "期末复习", "期中复习", "国庆复习", "寒假复习",
+    "暑假复习", "假期复习", "长假复习", "阶段复习", "巩固复习",
+)
+
+
+def _review_marker_priority(name: str) -> int | None:
+    """识别“复习题单”类名称。普通第N讲作业如 `14_复习` 不算通用复习题单。"""
+    t = sch.norm(name)
+    if not t:
+        return None
+    if any(m in t for m in _REVIEW_STRONG_MARKERS):
+        return 0
+    if "复习" in t and sch.lesson_no_from_name(t) is None:
+        return 1
+    return None
+
+
+def _is_template_question(q: dict) -> bool:
+    """课堂练习里标题带“模板/模版”的模板题。"""
+    title = sch.norm((q or {}).get("title") or "")
+    return "模板" in title or "模版" in title
+
+
+def find_review_reference_questions(client: AscClient, target: dict, d: date,
+                                    args) -> tuple[dict | None, list[dict]]:
+    """找同课程可复用的复习题单（优先名称含题单/总复习等，其次无讲次的复习题单）。"""
+    score = int(args.score)
+    if getattr(args, "ref_test_id", None) and getattr(args, "ref_work_id", None):
+        raise CliError("复习题单参考只能二选一：--ref-work-id 或 --ref-test-id")
+    if getattr(args, "ref_work_id", None) or getattr(args, "ref_test_id", None):
+        ref_kind = "work" if args.ref_work_id else "test"
+        rid = int(args.ref_work_id or args.ref_test_id)
+        qs = read_questions_from_existing(client, ref_kind, rid, score)
+        if not qs:
+            raise CliError(
+                f"参考{'作业' if ref_kind == 'work' else '班测'} id={rid} 里没有读到题目")
+        ref = {
+            "kind": ref_kind, "id": rid, "name": "",
+            "reason": "用户指定 --ref-work-id/--ref-test-id 作为复习题单参考",
+        }
+        return ref, qs
+    if getattr(args, "from_history", False):
+        return None, []
+
+    candidates = _same_course_candidates(client, target,
+                                          getattr(args, "ref_class_id", None))
+    target_segs = sch.parse_time_segments(target.get("haveTime"))
+    ranked = []
+    for c in candidates:
+        for kind in ("work", "test"):
+            try:
+                items = (client.all_works(c["id"]) if kind == "work"
+                         else client.all_tests(c["id"]))
+            except AscError:
+                continue
+            for it in items or []:
+                if not isinstance(it, dict):
+                    continue
+                name = _item_name(it)
+                marker_priority = _review_marker_priority(name)
+                if marker_priority is None:
+                    continue
+                rid = _item_id(kind, it)
+                created = _item_date(it)
+                if rid in (None, "") or not created:
+                    continue
+                if created > d.isoformat():
+                    continue  # 只参考目标日（含当天）之前已有的复习题单
+                sess = sch.parse_date_loose(created)
+                if sess is None:
+                    continue
+                csegs = sch.parse_time_segments(c.get("haveTime"))
+                same_slot = bool(target_segs and csegs and sch.time_matches(
+                    csegs, {"segments": target_segs}))
+                ranked.append((
+                    marker_priority, 0 if same_slot else 1, (d - sess).days,
+                    0 if kind == "work" else 1, str(c.get("id")),
+                    c, sess, kind, it, same_slot,
+                ))
+    ranked.sort(key=lambda x: x[:5])
+    considered = [
+        {
+            "classId": c.get("id"), "className": sch.class_name(c),
+            "kind": kind, "itemId": _item_id(kind, it), "name": _item_name(it),
+            "sessionDate": sess.isoformat(), "daysApart": (d - sess).days,
+            "sameTimeSlot": same_slot,
+            "reviewMarkerPriority": priority,
+        }
+        for priority, _slot, _days, _kp, _cid, c, sess, kind, it, same_slot
+        in ranked[:10]
+    ]
+    for priority, _slot_penalty, _days, kind_priority, _cid, c, sess, kind, it, same_slot in ranked:
+        rid = _item_id(kind, it)
+        if rid in (None, ""):
+            continue
+        try:
+            qs = read_questions_from_existing(client, kind, int(rid), score)
+        except AscAuthError:
+            raise
+        except AscError:
+            continue
+        if not qs:
+            continue
+        what = "作业" if kind == "work" else "班测"
+        reason = (
+            f"同课程 {sch.class_name(c)} 已有复习题单《{_item_name(it)}》"
+            f"（{what} id={rid}，创建 {sess.isoformat()}），直接复用其题目")
+        if len(ranked) > 1:
+            reason += ("（同时间段优先）" if same_slot else "（无同时间段候选，按日期最近选择）")
+        ref = {
+            "kind": kind,
+            "classId": c.get("id"),
+            "className": sch.class_name(c),
+            "sessionDate": sess.isoformat(),
+            "id": int(rid),
+            "name": _item_name(it),
+            "sameTimeSlot": bool(same_slot),
+            "candidatesConsidered": considered,
+            "reason": reason,
+        }
+        return ref, qs
+    return None, []
+
+
+def select_review_questions_from_history(client: AscClient, target: dict,
+                                         history: dict | None, d: date,
+                                         per_lesson: int, score: int,
+                                         ques_type: str = QUES_TYPE_PROGRAMMING):
+    """无同课程复习题单时，从本班历史班测/作业按讲次每讲抽 1~2 题。"""
+    if per_lesson not in (1, 2):
+        raise CliError("--per-lesson 只能是 1 或 2（每讲抽取 1~2 道题）")
+    raw_by_lesson: dict[int, list[dict]] = {}
+    for api_kind, key in (("work", "works"), ("test", "tests")):
+        for it in (history or {}).get(key) or []:
+            if not isinstance(it, dict):
+                continue
+            name = _item_name(it)
+            n = sch.lesson_no_from_name(name)
+            if not n:
+                continue
+            created = _item_date(it)
+            if created and created > d.isoformat():
+                continue
+            rid = _item_id(api_kind, it)
+            if rid in (None, ""):
+                continue
+            raw_by_lesson.setdefault(n, []).append({
+                "kind": api_kind,
+                "id": int(rid) if str(rid).isdigit() else rid,
+                "name": name,
+                "createTime": created or "",
+            })
+    lessons_sorted = sorted(raw_by_lesson)
+    if not lessons_sorted:
+        raise CliError(
+            "没有找到同课程复习题单参考，且本班此前班测/作业名称里没有可解析的讲次编号，"
+            "无法按讲次抽题；请用 --questions 指定题目，或先用 --ref-work-id/--ref-test-id 指定参考。")
+
+    selected: list[dict] = []
+    seen: set[int] = set()
+    lesson_rows: list[dict] = []
+    warnings: list[str] = []
+    for n in lessons_sorted:
+        raw_items = raw_by_lesson[n]
+        # 同一讲兜底顺序：最近的家庭作业优先，不足再从最近课堂练习（班测）补。
+        fallback_items = sorted(raw_items, key=lambda x: x["createTime"], reverse=True)
+        fallback_items.sort(key=lambda x: 0 if x["kind"] == "work" else 1)
+        # 第一优先级：课堂练习（test）里的模板题；按最近练习倒序、题目原序扫。
+        test_items = sorted([x for x in raw_items if x["kind"] == "test"],
+                            key=lambda x: x["createTime"], reverse=True)
+        qs_cache: dict[tuple, list[dict]] = {}
+
+        def load_qs(src: dict) -> list[dict]:
+            key = (src["kind"], src["id"])
+            if key not in qs_cache:
+                try:
+                    qs_cache[key] = read_questions_from_existing(
+                        client, src["kind"], int(src["id"]), score)
+                except AscAuthError:
+                    raise
+                except (AscError, ValueError, TypeError):
+                    qs_cache[key] = []
+            return qs_cache[key]
+
+        picked: list[dict] = []
+        used_sources: list[dict] = []
+
+        def take_from(src: dict, qs: list[dict], only_template: bool) -> bool:
+            added_source = False
+            for q in qs:
+                if len(picked) >= per_lesson:
+                    break
+                is_template = _is_template_question(q)
+                if only_template and not is_template:
+                    continue
+                qid = q["questionId"]
+                if qid in seen:
+                    continue
+                seen.add(qid)
+                qq = dict(q)
+                qq.update({
+                    "lessonNo": n,
+                    "sourceKind": src["kind"],
+                    "sourceId": src["id"],
+                    "sourceName": src["name"],
+                    "templateQuestion": bool(is_template),
+                })
+                picked.append(qq)
+                selected.append(qq)
+                added_source = True
+            return added_source
+
+        def add_used_source(src: dict) -> None:
+            entry = {
+                "kind": src["kind"], "id": src["id"],
+                "name": src["name"], "createTime": src["createTime"],
+            }
+            if entry not in used_sources:
+                used_sources.append(entry)
+
+        for src in test_items:
+            if len(picked) >= per_lesson:
+                break
+            if take_from(src, load_qs(src), only_template=True):
+                add_used_source(src)
+        for src in fallback_items:
+            if len(picked) >= per_lesson:
+                break
+            if take_from(src, load_qs(src), only_template=False):
+                add_used_source(src)
+        if picked:
+            lesson_rows.append({
+                "lessonNo": n,
+                "sources": used_sources,
+                "picked": [{
+                    "questionId": q["questionId"],
+                    "displayId": q.get("displayId"),
+                    "title": q.get("title"),
+                    "sourceKind": q.get("sourceKind"),
+                    "sourceId": q.get("sourceId"),
+                    "sourceName": q.get("sourceName"),
+                    "templateQuestion": bool(q.get("templateQuestion")),
+                } for q in picked],
+            })
+        if len(picked) < per_lesson:
+            warnings.append(
+                f"第{n}讲仅抽到 {len(picked)} 题（目标 {per_lesson} 题），"
+                "历史班测/作业中可用题目不足。")
+
+    if not selected:
+        raise CliError(
+            "没有找到同课程复习题单参考，且本班历史班测/作业中也没有读到可用题目；"
+            "请用 --questions 指定题目，或显式指定 --ref-work-id/--ref-test-id。")
+    ref = {
+        "kind": "history",
+        "classId": target.get("id"),
+        "className": sch.class_name(target),
+        "mode": "history",
+        "perLesson": per_lesson,
+        "lessonCount": len(lesson_rows),
+        "availableLessons": lessons_sorted,
+        "reason": (
+            f"同课程没有可用的复习题单参考，按本班历史班测/作业每讲抽取题目"
+            f"（每讲最多 {per_lesson} 题，共 {len(selected)} 题；优先课堂练习模板题）"),
+    }
+    selection = {
+        "mode": "history",
+        "perLesson": per_lesson,
+        "templateFirst": True,
+        "availableLessons": lessons_sorted,
+        "lessonCount": len(lesson_rows),
+        "lessons": lesson_rows,
+    }
+    return ref, selected, selection, warnings
+
+
+def find_review_source(client: AscClient, target: dict, d: date,
+                       history: dict | None, args) -> tuple[dict, list[dict], dict, list[str]]:
+    """复习题单题目来源：先复用同课程复习题单，没有再按本班历史每讲抽题。"""
+    score = int(args.score)
+    per_lesson = int(getattr(args, "per_lesson", 2) or 2)
+    ref, qs = find_review_reference_questions(client, target, d, args)
+    if ref and qs:
+        selection = {
+            "mode": "reference",
+            "kind": ref.get("kind"),
+            "id": ref.get("id"),
+            "name": ref.get("name"),
+            "questionCount": len(qs),
+        }
+        return ref, qs, selection, []
+    ref, qs, selection, warnings = select_review_questions_from_history(
+        client, target, history, d, per_lesson, score)
+    return ref, qs, selection, warnings
+
+
 def _item_name(it: dict) -> str:
     return str(it.get("testName") or it.get("workName") or "")
 
@@ -657,28 +1002,8 @@ def find_reference_questions(client: AscClient, target: dict, d: date, kind: str
             "目标班课次尚待核对，不能自动选择同讲参考；请用 --questions 指定题目，"
             "或显式传 --ref-test-id/--ref-work-id。")
 
-    if args.ref_class_id:
-        candidates = [_get_class_by_id(client, int(args.ref_class_id))]
-    else:
-        candidates = []
-        terms = []
-        for t in (sch.course_key(sch.class_name(target)), sch.class_name(target)):
-            if t and t not in terms:
-                terms.append(t)
-        for term in terms:
-            recs = client.all_classes(search=term)
-            candidates = [r for r in recs
-                          if sch.same_course(r, target)
-                          and str(r.get("id")) != str(target.get("id"))
-                          and not _is_delete(r)]
-            if candidates:
-                break
-        if not candidates:
-            recs = client.all_classes()
-            candidates = [r for r in recs
-                          if sch.same_course(r, target)
-                          and str(r.get("id")) != str(target.get("id"))
-                          and not _is_delete(r)]
+    candidates = _same_course_candidates(client, target,
+                                          getattr(args, "ref_class_id", None))
 
     tno = lesson_no
     target_segs = sch.parse_time_segments(target.get("haveTime"))
@@ -860,9 +1185,11 @@ def _prepare_context(client: AscClient, args) -> dict:
 
 def build_plan(client: AscClient, args, kind: str | None = None,
                ctx: dict | None = None) -> dict:
-    kind = norm_kind(kind or args.kind)
+    kind = norm_kind(kind or args.kind, allow_review=True)
+    api_kind = _api_kind(kind)
+    kind_word = _kind_word(kind)
     try:
-        orig_kind = norm_kind(args.kind, allow_both=True)
+        orig_kind = norm_kind(args.kind, allow_both=True, allow_review=True)
     except CliError:
         orig_kind = kind
     if orig_kind == "both":
@@ -887,6 +1214,8 @@ def build_plan(client: AscClient, args, kind: str | None = None,
     if kind == "test":
         default_name = (f"第{lesson_no}次课 课堂练习" if lesson_no
                         else f"课堂练习{d:%m%d}")
+    elif kind == "review":
+        default_name = f"复习题单{d:%m%d}"
     else:
         default_name = (f"第{lesson_no}次课 作业" if lesson_no
                         else f"作业{d:%m%d}")
@@ -918,18 +1247,30 @@ def build_plan(client: AscClient, args, kind: str | None = None,
     # 题目
     tokens = _split_tokens(args.questions) if args.questions else []
     ref = None
+    review_selection = None
     if tokens:
         questions = resolve_specified_questions(client, tokens, int(args.score), args.ques_type)
+        if kind == "review":
+            review_selection = {"mode": "specified", "questionCount": len(questions)}
+    elif kind == "review":
+        ref, questions, review_selection, review_warnings = find_review_source(
+            client, rec, d, history, args)
+        warnings.extend(review_warnings)
+        if ref and ref.get("kind") == "history":
+            warnings.append(
+                "同课程没有可用的复习题单参考，本题单题目由本班历史作业/课堂练习按讲次抽取（优先课堂练习模板题）。")
     else:
         ref, questions = find_reference_questions(client, rec, d, kind, lesson_no, args)
 
     follow_style = bool(getattr(args, "follow_ref_style", False))
     ref_style = None
-    if ref:
-        ref_style = _ref_style(client, kind, int(ref["id"]), str(ref.get("name") or ""))
+    real_ref = bool(ref and ref.get("kind") in ("test", "work")
+                    and ref.get("id") is not None)
+    if real_ref:
+        ref_style = _ref_style(client, ref["kind"], int(ref["id"]), str(ref.get("name") or ""))
         if ref_style.get("name"):
             ref["name"] = ref_style["name"]
-    if follow_style and not ref:
+    if follow_style and not real_ref:
         raise CliError("--follow-ref-style 需要选中参考项；请让系统自动参考，或显式给 --ref-test-id/--ref-work-id")
     if follow_style and not (ref_style and ref_style.get("name")):
         raise CliError("已选中参考项，但读不到它的名称，无法继承命名风格；请显式给 --name，或去掉 --follow-ref-style")
@@ -979,7 +1320,7 @@ def build_plan(client: AscClient, args, kind: str | None = None,
         }
 
     style_hint = None
-    if ref:
+    if real_ref:
         style_hint = {
             "reference": ref_style,
             "recentTarget": {
@@ -988,31 +1329,31 @@ def build_plan(client: AscClient, args, kind: str | None = None,
             },
         }
 
-    history_items = ((history or {}).get("tests") if kind == "test"
+    history_items = ((history or {}).get("tests") if api_kind == "test"
                      else (history or {}).get("works")) or []
-    existing_same_name = _same_name_rows(kind, history_items, name)
+    existing_same_name = _same_name_rows(api_kind, history_items, name)
     allow_dup = bool(getattr(args, "allow_duplicate", False))
     if existing_same_name:
         ids = ", ".join(str(x.get("id")) for x in existing_same_name)
         warnings.append(
-            f"同班已有同名{'班测' if kind == 'test' else '作业'}（id={ids}）；"
+            f"同班已有同名{kind_word}（id={ids}）；"
             + ("已显式指定 --allow-duplicate。" if allow_dup
                else "apply 默认会阻止重复创建；确实需要请显式加 --allow-duplicate。"))
 
     add_tpl = []
     for q in questions:
-        if kind == "test":
+        if api_kind == "test":
             add_tpl.append({"score": q["score"], "theListId": "<createdId>",
                             "questionId": q["questionId"], "quesTypeId": q["quesTypeId"]})
         else:
             add_tpl.append({"raceListId": "<createdId>", "topicListId": q["questionId"],
                             "score": q["score"], "quesTypeId": q["quesTypeId"]})
 
-    return {
+    plan = {
         "ok": True,
         "preview": True,
         "kind": kind,
-        "kindLabel": "课堂练习（班测）" if kind == "test" else "家庭作业",
+        "kindLabel": _kind_label(kind),
         "date": d.isoformat(),
         "weekday": sch.weekday_cn(d),
         "class": class_brief(rec, d, progress),
@@ -1033,6 +1374,34 @@ def build_plan(client: AscClient, args, kind: str | None = None,
         "warnings": warnings,
         "ambiguity": list(ctx.get("ambiguity") or []),
     }
+    if kind == "review":
+        plan["reviewSelection"] = review_selection
+    return plan
+
+
+def _format_review_selection(plan: dict, summary: bool = False) -> list[str]:
+    sel = plan.get("reviewSelection")
+    if not sel:
+        return []
+    mode = sel.get("mode")
+    if mode == "history":
+        lines = [
+            f"抽题模式：本班历史班测/作业按讲抽题（每讲最多 {sel.get('perLesson')} 题，"
+            f"{sel.get('lessonCount')} 讲共 {len(plan.get('questions') or [])} 题）"
+        ]
+        if not summary:
+            for row in sel.get("lessons") or []:
+                picks = "、".join(
+                    f"{p.get('displayId') or p.get('questionId')}"
+                    f"（{p.get('sourceKind')}:{p.get('sourceName')}）"
+                    for p in row.get("picked") or [])
+                lines.append(f"  第{row['lessonNo']}讲：{picks}")
+        return lines
+    if mode == "reference":
+        return [f"抽题模式：复用同课程复习题单（共 {sel.get('questionCount')} 题）"]
+    if mode == "specified":
+        return ["抽题模式：老师显式指定题目"]
+    return []
 
 
 def format_plan(plan: dict) -> list[str]:
@@ -1048,9 +1417,19 @@ def format_plan(plan: dict) -> list[str]:
         if plan['questions'] else "题目：0 道",
     ]
     for i, q in enumerate(plan["questions"], 1):
-        lines.append(f"  {i}. {q.get('displayId') or '—'} {q.get('title') or ''}（题库 id={q['questionId']}）")
+        suffix = f"（题库 id={q['questionId']}）"
+        if plan.get("kind") == "review":
+            tags = []
+            if q.get("lessonNo"):
+                tags.append(f"第{q['lessonNo']}讲")
+            if q.get("sourceKind"):
+                tags.append(f"{q['sourceKind']}:{q.get('sourceName') or q.get('sourceId')}")
+            if tags:
+                suffix = f"（题库 id={q['questionId']}，{' · '.join(tags)}）"
+        lines.append(f"  {i}. {q.get('displayId') or '—'} {q.get('title') or ''}{suffix}")
     if plan.get("reference"):
         lines.append(f"参考来源：{plan['reference'].get('reason')}")
+    lines.extend(_format_review_selection(plan))
     hint = plan.get("styleHint") or {}
     ref_style = hint.get("reference") or {}
     if ref_style:
@@ -1072,7 +1451,7 @@ def format_plan(plan: dict) -> list[str]:
 
 
 def summarize_plan(plan: dict) -> dict:
-    return {
+    out = {
         "ok": plan.get("ok", True),
         "preview": plan.get("preview", True),
         "kind": plan["kind"],
@@ -1098,6 +1477,9 @@ def summarize_plan(plan: dict) -> dict:
         "warnings": plan.get("warnings") or [],
         "ambiguity": plan.get("ambiguity") or [],
     }
+    if plan.get("reviewSelection") is not None:
+        out["reviewSelection"] = plan["reviewSelection"]
+    return out
 
 
 def format_plan_summary(plan: dict) -> list[str]:
@@ -1120,6 +1502,7 @@ def format_plan_summary(plan: dict) -> list[str]:
         lines.append("题目：0 道")
     if plan.get("reference"):
         lines.append(f"参考来源：{plan['reference'].get('reason')}")
+    lines.extend(_format_review_selection(plan, summary=True))
     if plan.get("existingSameName"):
         ids = ", ".join(str(x.get("id")) for x in plan["existingSameName"])
         lines.append(f"同名预检：已存在同名记录（id={ids}）")
@@ -1261,42 +1644,44 @@ def _lookup_new_id(client: AscClient, kind: str, class_id: int, name: str) -> in
 
 def execute_plan(client: AscClient, plan: dict) -> dict:
     kind = plan["kind"]
+    api_kind = _api_kind(kind)
+    kind_word = _kind_word(kind)
     payload = dict(plan["create"]["payload"])
     if not plan.get("allowDuplicate"):
         try:
-            current = (client.all_tests(int(plan["class"]["id"])) if kind == "test"
+            current = (client.all_tests(int(plan["class"]["id"])) if api_kind == "test"
                        else client.all_works(int(plan["class"]["id"])))
         except AscAuthError:
             raise
         except AscError as e:
             raise CliError(f"同名检查失败，未写入站点：{e}", stage="duplicate_check")
-        hits = _same_name_rows(kind, current, plan["name"])
+        hits = _same_name_rows(api_kind, current, plan["name"])
         if hits:
             ids = ", ".join(str(x.get("id")) for x in hits)
             raise CliError(
-                f"同班已有同名{'班测' if kind == 'test' else '作业'}（id={ids}），"
+                f"同班已有同名{kind_word}（id={ids}），"
                 "已停止，未写入站点。请先核对；确实需要重复创建时显式加 --allow-duplicate。",
                 stage="duplicate_check", existing=hits)
     try:
-        if kind == "test":
+        if api_kind == "test":
             data = client.add_test(payload)
             new_id = _extract_id(data, ("testId", "id"))
         else:
             data = client.update_work(payload)
             new_id = _extract_id(data, ("workId", "id"))
     except AscError as e:
-        raise CliError(f"创建{'班测' if kind == 'test' else '作业'}失败：{e}",
+        raise CliError(f"创建{kind_word}失败：{e}",
                        stage="create", payload=payload)
 
     if not new_id:
-        new_id = _lookup_new_id(client, kind, int(plan["class"]["id"]), plan["name"])
+        new_id = _lookup_new_id(client, api_kind, int(plan["class"]["id"]), plan["name"])
     if not new_id:
         raise CliError("创建接口已返回成功，但响应里没有 id，列表中也找不到；请到站点核对后再决定是否重试",
                        stage="create", response=str(data)[:300])
 
     qs = plan["questions"]
     try:
-        if kind == "test":
+        if api_kind == "test":
             items = [{"score": q["score"], "theListId": int(new_id),
                       "questionId": q["questionId"], "quesTypeId": q["quesTypeId"]}
                      for q in qs]
@@ -1310,13 +1695,13 @@ def execute_plan(client: AscClient, plan: dict) -> dict:
         resume_cmds = " ".join((q.get("displayId") or f"id:{q['questionId']}") for q in qs)
         raise CliError(
             f"已创建（id={new_id}），但挂题失败：{e}。不要重复创建；"
-            f"可用 add-questions 续跑：add-questions --kind {kind} --id {new_id} --questions \"{resume_cmds}\" --apply",
+            f"可用 add-questions 续跑：add-questions --kind {api_kind} --id {new_id} --questions \"{resume_cmds}\" --apply",
             stage="add_questions", createdId=int(new_id))
 
     # 回读核验
     readback = {"ok": False}
     try:
-        if kind == "test":
+        if api_kind == "test":
             detail = client.get_test_detail_by_id(int(new_id)) or {}
             got = client.get_test_questions(int(new_id)) or []
         else:
@@ -1328,7 +1713,7 @@ def execute_plan(client: AscClient, plan: dict) -> dict:
         readback = {
             "ok": len(got) >= len(qs) and not missing,
             "detailFound": bool(detail),
-            "name": detail.get("testName") if kind == "test" else detail.get("workName"),
+            "name": detail.get("testName") if api_kind == "test" else detail.get("workName"),
             "questionCount": len(got),
             "expectedCount": len(qs),
             "missingQuestionIds": missing,
@@ -1349,6 +1734,10 @@ def execute_plan(client: AscClient, plan: dict) -> dict:
 
 
 def _guard_apply_progress(plan: dict, args) -> None:
+    # 复习题单本来就是“额外”布置（长假/学期结束），允许在课程最后一讲或之后创建；
+    # 日期/时间是否合适由方案预览与老师确认把关。
+    if plan.get("kind") == "review":
+        return
     progress = plan.get("progress") or {}
     if progress.get("source") == "completed":
         raise CliError(
@@ -1518,15 +1907,17 @@ def cmd_list(args) -> int:
 
 # ---------- argparse ----------
 
-def add_kind(p, allow_both: bool = False):
+def add_kind(p, allow_both: bool = False, allow_review: bool = False):
     help_text = "test/班测/课堂练习/测试 或 work/作业/家庭作业"
+    if allow_review:
+        help_text += "；review/复习/复习题单=额外复习题单"
     if allow_both:
         help_text += "；both/全部=同时生成课堂练习与作业"
     p.add_argument("--kind", required=True, help=help_text)
 
 
 def add_assign_args(p):
-    add_kind(p, allow_both=True)
+    add_kind(p, allow_both=True, allow_review=True)
     p.add_argument("--class-id", type=int, default=None)
     p.add_argument("--date", default=None, help="YYYY-MM-DD / 今天 / 明天 / 后天 / 12月27日")
     p.add_argument("--time", default=None, help="上课时间段，如 13:30-16:30 或只写 13:30")
@@ -1555,6 +1946,10 @@ def add_assign_args(p):
     p.add_argument("--answer-end", default=None)
     p.add_argument("--lesson", type=int, default=None,
                    help="老师口述的目标课次（如 14）；与推算课次不一致时给出冲突提示")
+    p.add_argument("--per-lesson", type=int, default=2,
+                   help="--kind review 无参考时每讲抽取题数 1~2（默认 2）")
+    p.add_argument("--from-history", action="store_true",
+                   help="--kind review 跳过同课程参考，直接从本班历史班测/作业每讲抽题")
     p.add_argument("--summary", action="store_true",
                    help="精简输出/JSON：省略落库 payload 模板和逐题完整结构")
     p.add_argument("--json", action="store_true")
@@ -1603,7 +1998,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def cmd_plan_or_apply(args) -> int:
     client = AscClient()
-    kind = norm_kind(args.kind, allow_both=True)
+    kind = norm_kind(args.kind, allow_both=True, allow_review=True)
     summary = bool(getattr(args, "summary", False))
     if kind == "both":
         bundle = build_plan_bundle(client, args)

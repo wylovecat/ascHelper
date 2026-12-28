@@ -734,6 +734,226 @@ class SuggestionAndBothTest(CliBase):
         self.assertIn("A0001", out["questionList"][0])
 
 
+class ReviewTest(CliBase):
+    """功能 2：额外复习题单（同课程复用 -> 否则本班历史按讲抽 1~2 题）。"""
+
+    def prepare_state(self):
+        # 同课程班 1002（算法四 周三班）已有一份额外复习题单《国庆复习》供 1001 复用。
+        self.state.works[1002].append({
+            "workid": 6099, "workName": "国庆复习",
+            "createTime": "2026-10-01 12:00:00",
+            "endTime": "2028-10-01 12:00:00", "sum": 3, "crater": "测试老师",
+        })
+        self.state.work_questions[6099] = [
+            {"score": "100", "topicId": "A0001", "topicName": "求和",
+             "id": 101, "quesTypeId": 5},
+            {"score": "100", "topicId": "A0002", "topicName": "最大值",
+             "id": 102, "quesTypeId": 5},
+            {"score": "100", "topicId": "A0003", "topicName": "排序",
+             "id": 103, "quesTypeId": 5},
+        ]
+        self.state.work_details[6099] = {
+            "id": 6099, "workName": "国庆复习", "workClassroom": 1002,
+            "workDescribe": "假期复习",
+            "workCreatetime": "2026-10-01 12:00:00",
+        }
+
+        # 班级 1004（C++入门 周六班）没有同课程参考，用本班历史班测/作业按讲抽题。
+        # 第 1 讲只有 1 题；第 2 讲作业 2 题；第 3 讲作业中 1 题与第 2 讲重复，需用班测补足。
+        self.state.tests[1004].append({
+            "testid": 5002, "testName": "01_入门",
+            "createTime": "2026-09-15 12:00:00",
+            "endTime": "2027-01-01 08:00:00", "sum": 1, "crater": "测试老师",
+        })
+        self.state.test_questions[5002] = [
+            {"score": 100, "topicId": "A0004", "topicName": "排序",
+             "id": 104, "quesTypeId": 5},
+        ]
+        self.state.works[1004] = [
+            {"workid": 6002, "workName": "02_作业",
+             "createTime": "2026-09-20 12:00:00",
+             "endTime": "2027-01-01 08:00:00", "sum": 2, "crater": "测试老师"},
+            {"workid": 6003, "workName": "03_作业",
+             "createTime": "2026-10-01 12:00:00",
+             "endTime": "2027-01-01 08:00:00", "sum": 2, "crater": "测试老师"},
+        ]
+        self.state.work_questions[6002] = [
+            {"score": "100", "topicId": "A0655", "topicName": "排队接水",
+             "id": 108, "quesTypeId": 5},
+            {"score": "100", "topicId": "A0001", "topicName": "求和",
+             "id": 101, "quesTypeId": 5},
+        ]
+        self.state.work_questions[6003] = [
+            {"score": "100", "topicId": "A0001", "topicName": "求和",
+             "id": 101, "quesTypeId": 5},
+            {"score": "100", "topicId": "A0002", "topicName": "最大值",
+             "id": 102, "quesTypeId": 5},
+        ]
+        # 第 3 讲课堂练习（5003）里加入一道【模板】题：无参考时应优先于作业抽取。
+        self.state.questions.append({"id": 109, "displayId": "A0109",
+                                    "title": "【模板】线段树"})
+        self.state.test_questions[5003].append(
+            {"score": 100, "topicId": "A0109", "topicName": "【模板】线段树",
+             "id": 109, "quesTypeId": 5})
+
+    def test_review_plan_reuses_same_course_reference_and_style(self):
+        rc, out = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1001",
+            "--date", "2026-12-26", "--follow-ref-style")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["kind"], "review")
+        self.assertEqual(out["kindLabel"], "复习题单")
+        self.assertEqual(out["name"], "国庆复习")
+        self.assertEqual(out["nameSource"], "reference")
+        self.assertEqual(out["describe"], "假期复习")
+        self.assertEqual(out["reference"]["kind"], "work")
+        self.assertEqual(out["reference"]["id"], 6099)
+        self.assertIn("复习题单", out["reference"]["reason"])
+        self.assertEqual(out["reviewSelection"]["mode"], "reference")
+        self.assertEqual(out["reviewSelection"]["questionCount"], 3)
+        self.assertEqual([q["questionId"] for q in out["questions"]], [101, 102, 103])
+        self.assertIn("reference:work:6099", out["questions"][0]["source"])
+        self.assertEqual(out["create"]["endpoint"], "POST /workTeacher/updateWork")
+        self.assertEqual(out["add"]["endpoint"], "POST /workTeacher/addTWorkTopic")
+        payload = out["create"]["payload"]
+        self.assertEqual(payload["workClassroom"], 1001)
+        self.assertEqual(payload["workName"], "国庆复习")
+        self.assertEqual(payload["workCreatetime"], "2026-12-26 16:30:00")
+        self.assertEqual(payload["workEndtime"], "2028-12-26 16:30:00")
+        self.assertEqual(payload["workAnswerStartShowtime"], "2028-12-26 16:30:00")
+        self.assertEqual(payload["workAnswerEndShowtime"], "2030-12-26 16:30:00")
+        self.assertEqual(out["styleHint"]["reference"]["name"], "国庆复习")
+        self.assertEqual(self.reqs("/workTeacher/updateWork"), [])
+
+        # 不带 --follow-ref-style 时仍复用题目，但名称用复习题单日期默认值。
+        rc, out2 = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1001",
+            "--date", "2026-12-26")
+        self.assertEqual(rc, 0, out2)
+        self.assertEqual(out2["name"], "复习题单1226")
+        self.assertEqual(out2["nameSource"], "default")
+        self.assertEqual(out2["reference"]["id"], 6099)
+
+    def test_review_plan_explicit_reference_overrides_history(self):
+        rc, out = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1004",
+            "--date", "2026-12-26", "--ref-work-id", "6099",
+            "--follow-ref-style")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["reference"]["kind"], "work")
+        self.assertEqual(out["reference"]["id"], 6099)
+        self.assertEqual(out["name"], "国庆复习")
+        self.assertEqual([q["questionId"] for q in out["questions"]], [101, 102, 103])
+        self.assertEqual(out["reviewSelection"]["mode"], "reference")
+
+    def test_review_plan_history_selection_per_lesson(self):
+        rc, out = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1004",
+            "--date", "2026-12-26", "--per-lesson", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["kind"], "review")
+        self.assertEqual(out["name"], "复习题单1226")
+        self.assertEqual(out["reference"]["kind"], "history")
+        self.assertEqual(out["reference"]["classId"], 1004)
+        self.assertEqual(out["reviewSelection"]["mode"], "history")
+        self.assertEqual(out["reviewSelection"]["perLesson"], 2)
+        self.assertEqual(out["reviewSelection"]["availableLessons"], [1, 2, 3])
+        lessons = out["reviewSelection"]["lessons"]
+        self.assertEqual([row["lessonNo"] for row in lessons], [1, 2, 3])
+        self.assertEqual([p["questionId"] for p in lessons[0]["picked"]], [104])
+        self.assertEqual([p["questionId"] for p in lessons[1]["picked"]], [108, 101])
+        self.assertEqual([p["questionId"] for p in lessons[2]["picked"]], [109, 102])
+        self.assertTrue(lessons[2]["picked"][0]["templateQuestion"])
+        self.assertEqual(lessons[2]["picked"][0]["sourceKind"], "test")
+        self.assertFalse(lessons[2]["picked"][1]["templateQuestion"])
+        self.assertEqual([q["questionId"] for q in out["questions"]],
+                         [104, 108, 101, 109, 102])
+        self.assertEqual(out["questions"][0]["lessonNo"], 1)
+        self.assertEqual(out["questions"][0]["sourceKind"], "test")
+        self.assertEqual(out["questions"][1]["sourceKind"], "work")
+        self.assertEqual(out["questions"][1]["sourceId"], 6002)
+        self.assertTrue(out["reviewSelection"]["templateFirst"])
+        self.assertTrue(any("优先课堂练习模板题" in w for w in out["warnings"]))
+        self.assertTrue(any("同课程没有可用的复习题单参考" in w for w in out["warnings"]))
+        self.assertTrue(any("第1讲仅抽到 1 题" in w for w in out["warnings"]))
+        self.assertEqual(out["create"]["payload"]["workName"], "复习题单1226")
+        self.assertEqual(self.reqs("/workTeacher/updateWork"), [])
+
+        rc, out1 = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1004",
+            "--date", "2026-12-26", "--per-lesson", "1")
+        self.assertEqual(rc, 0, out1)
+        self.assertEqual([q["questionId"] for q in out1["questions"]], [104, 108, 109])
+        self.assertTrue(out1["questions"][2]["templateQuestion"])
+
+        rc, bad = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1004",
+            "--date", "2026-12-26", "--per-lesson", "3")
+        self.assertEqual(rc, 1, bad)
+        self.assertIn("只能是 1 或 2", bad["error"])
+
+    def test_review_apply_history_and_after_course_end(self):
+        rc, out = self.run_json(
+            "apply", "--kind", "review", "--class-id", "1004",
+            "--date", "2026-12-26", "--per-lesson", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["kind"], "review")
+        self.assertEqual(out["created"]["id"], 8001)
+        self.assertEqual(out["created"]["name"], "复习题单1226")
+        self.assertEqual(out["created"]["kindLabel"], "复习题单")
+        self.assertEqual(out["questionsAdded"], 5)
+        self.assertTrue(out["readback"]["ok"])
+        self.assertEqual(out["readback"]["questionCount"], 5)
+        self.assertEqual(self.reqs("/teacher/addTest"), [])
+        w = self.reqs("/workTeacher/updateWork")[0]["body"]
+        self.assertEqual(w["workClassroom"], 1004)
+        self.assertEqual(w["workName"], "复习题单1226")
+        topics = self.reqs("/workTeacher/addTWorkTopic")[0]["body"]["list"]
+        self.assertEqual([x["topicListId"] for x in topics], [104, 108, 101, 109, 102])
+
+        # 学期结束后的日期（课次已标 completed）也应允许创建额外复习题单。
+        rc, plan = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1004",
+            "--date", "2027-01-16", "--per-lesson", "2")
+        self.assertEqual(rc, 0, plan)
+        self.assertEqual(plan["progress"]["source"], "completed")
+        rc, out2 = self.run_json(
+            "apply", "--kind", "review", "--class-id", "1004",
+            "--date", "2027-01-16", "--per-lesson", "2")
+        self.assertEqual(rc, 0, out2)
+        self.assertEqual(out2["created"]["id"], 8002)
+        self.assertTrue(out2["readback"]["ok"])
+
+    def test_review_history_prioritizes_all_test_templates(self):
+        # 同一讲课堂练习有两道模板题时，应优先抽满，不再从作业补。
+        self.state.questions.append({"id": 110, "displayId": "A0110",
+                                     "title": "【模板】树状数组"})
+        self.state.test_questions[5003].append(
+            {"score": 100, "topicId": "A0110", "topicName": "【模板】树状数组",
+             "id": 110, "quesTypeId": 5})
+        rc, out = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1004",
+            "--date", "2026-12-26", "--per-lesson", "2")
+        self.assertEqual(rc, 0, out)
+        lesson3 = next(row for row in out["reviewSelection"]["lessons"]
+                       if row["lessonNo"] == 3)
+        self.assertEqual([p["questionId"] for p in lesson3["picked"]], [109, 110])
+        self.assertTrue(all(p["templateQuestion"] for p in lesson3["picked"]))
+        self.assertTrue(all(p["sourceKind"] == "test" for p in lesson3["picked"]))
+        self.assertNotIn(102, [p["questionId"] for p in lesson3["picked"]])
+
+    def test_review_summary(self):
+        rc, out = self.run_json(
+            "plan", "--kind", "review", "--class-id", "1004",
+            "--date", "2026-12-26", "--per-lesson", "2", "--summary")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["kind"], "review")
+        self.assertEqual(out["questionCount"], 5)
+        self.assertEqual(out["reviewSelection"]["mode"], "history")
+        self.assertNotIn("create", out)
+        self.assertNotIn("add", out)
+
+
 class AddQuestionsAndListTest(CliBase):
     def test_add_questions_preview_then_apply(self):
         rc, out = self.run_json("add-questions", "--kind", "test", "--id", "5001",
