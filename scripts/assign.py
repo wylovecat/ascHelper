@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
 import sys
@@ -36,6 +37,7 @@ import schedule as sch  # noqa: E402
 KIND_ALIASES = {
     "test": "test", "班测": "test", "课堂练习": "test", "测试": "test",
     "work": "work", "作业": "work", "家庭作业": "work",
+    "both": "both", "全部": "both", "两个": "both",
 }
 QUES_TYPE_PROGRAMMING = "5"   # 5=编程题 1=单选 2=判断 6=试卷 7=课后练习
 DEFAULT_VISIBLE_YEARS = 2
@@ -50,10 +52,12 @@ class CliError(RuntimeError):
 
 # ---------- 小工具 ----------
 
-def norm_kind(value: str) -> str:
+def norm_kind(value: str, allow_both: bool = False) -> str:
     k = KIND_ALIASES.get(str(value or "").strip().lower())
     if k is None:
         k = KIND_ALIASES.get(str(value or "").strip())
+    if k == "both" and not allow_both:
+        raise CliError(f"这里不支持 --kind both：{value}")
     if k is None:
         raise CliError(f"未知类型：{value}（可用：test/班测/课堂练习 或 work/作业）")
     return k
@@ -130,6 +134,22 @@ def _class_progress(client: AscClient, rec: dict, d: date,
     overrun = bool(total and nominal and nominal > total)
     if not force_evidence and not overrun:
         return sch.estimate_progress(rec, d), None
+    # 目标日已远晚于“按总课次顺推的结课日”时，历史节假日不可能再把它拉回开课期；
+    # 对历史久远的班直接归为已结课，避免广泛关键词搜索时逐班翻历史导致非常慢。
+    if not force_evidence and overrun and total:
+        nominal_end = sch.nth_session_date(rec, total)
+        if nominal_end and (d - nominal_end).days > 70:
+            return {
+                "lessonNo": nominal,
+                "source": "completed",
+                "nominalLessonNo": nominal,
+                "declaredTotal": total,
+                "observedMaxLessonNo": None,
+                "evidenceDate": None,
+                "anchorDate": None,
+                "needsReview": False,
+                "prunedByCalendar": True,
+            }, None
     try:
         tests = client.all_tests(int(rec["id"]))
         works = client.all_works(int(rec["id"]))
@@ -164,9 +184,14 @@ def _progress_warnings(progress: dict) -> list[str]:
                 f"课次待核对：按自然周顺推为第{nominal}次课，超过班级总课次"
                 f"{total}，且现有班测/作业记录不足以确认进度。")
     elif source == "completed":
-        out.append(
-            f"按历史记录推算目标日已超过班级总课次{total}"
-            f"（推定第{lesson_no}次课），班级应已结束。")
+        if progress.get("prunedByCalendar"):
+            out.append(
+                f"按课表推算目标日已远超班级总课次{total}"
+                f"（推定第{lesson_no}次课），班级应已结束。")
+        else:
+            out.append(
+                f"按历史记录推算目标日已超过班级总课次{total}"
+                f"（推定第{lesson_no}次课），班级应已结束。")
     return out
 
 
@@ -218,18 +243,29 @@ def _ref_style(client: AscClient, kind: str, ref_id: int,
 
 def _assess_calendar(client: AscClient, raw: list[dict], d: date,
                      force_evidence: bool = False) -> tuple[list[tuple[dict, dict, dict | None]],
+                                                              list[tuple[dict, dict]],
                                                               list[tuple[dict, dict]]]:
-    """把周历候选分成“确认仍在开课期”和“需人工核对”两组。"""
-    active, review = [], []
+    """把周历候选分成“确认仍在开课期”“需人工核对”“已结课”三组。"""
+    active, review, completed = [], [], []
     for rec in raw:
         p, history = _class_progress(client, rec, d, force_evidence=force_evidence)
         if p.get("source") == "completed":
+            completed.append((rec, p))
             continue
         if p.get("needsReview"):
             review.append((rec, p))
         else:
             active.append((rec, p, history))
-    return active, review
+    return active, review, completed
+
+
+def _name_tokens_for_suggestion(keyword: str | None) -> list[str]:
+    """把“算法六”这类口语关键词收窄成更宽的主题词“算法”，用于跨班名提示。"""
+    kw = sch.norm(keyword)
+    if not kw:
+        return []
+    base = re.sub(r"[0-9一二三四五六七八九十]+期?$", "", kw).strip()
+    return [base] if base and base != kw else []
 
 
 # ---------- find-class ----------
@@ -239,37 +275,169 @@ def cmd_find_class(args) -> int:
         d = sch.parse_user_date(args.date)
     except ValueError as e:
         raise CliError(str(e))
+    date_notes = sch.date_ambiguity_notes(args.date, d)
     spec = sch.parse_time_spec(args.time) if args.time else None
+    lesson_filter = getattr(args, "lesson", None)
     client = AscClient()
     recs = _load_classes(client, args.keyword or "")
     raw = sch.match_classes(recs, d, spec, args.keyword or "", allow_overrun=True)
-    active, review = _assess_calendar(client, raw, d)
+    active, review, completed = _assess_calendar(client, raw, d)
     all_items = [class_brief(r, d, p) for r, p, _ in active]
+    if lesson_filter:
+        all_items = [it for it in all_items if it.get("lessonNo") == int(lesson_filter)]
     review_items = [class_brief(r, d, p) for r, p in review]
+    completed_items = [class_brief(r, d, p) for r, p in completed]
     all_items.sort(key=lambda it: (it.get("startTime") or "", it.get("id") or 0), reverse=True)
     review_items.sort(key=lambda it: (it.get("startTime") or "", it.get("id") or 0), reverse=True)
+    completed_items.sort(key=lambda it: (it.get("startTime") or "", it.get("id") or 0), reverse=True)
     limit = max(1, int(getattr(args, "limit", 40) or 40))
     items = all_items[:limit]
     extra = []
     if not all_items:
         # 同一天（星期）但时间段不符的候选，帮用户判断是不是没说对时间
         day_raw = sch.match_classes(recs, d, None, args.keyword or "", allow_overrun=True)
-        day_active, _day_review = _assess_calendar(client, day_raw, d)
+        day_active, _day_review, _day_completed = _assess_calendar(client, day_raw, d)
         extra = [class_brief(r, d, p) for r, p, _ in day_active]
+        if lesson_filter:
+            extra = [it for it in extra if it.get("lessonNo") == int(lesson_filter)]
         extra.sort(key=lambda it: (it.get("startTime") or "", it.get("id") or 0), reverse=True)
+
+    suggestions: list[dict] = []
+    if not items:
+        seen: set = set()
+        # 优先给出“邻近日期 / 相近课程”的可行动建议，例如“下周六上午算法六
+        # 第14讲”实际对应前一个周六上午的算法七期第14讲。只提示，不自动改
+        # 日期或班级；同一班级不再重复插入“已结课”建议。
+        coarse = _name_tokens_for_suggestion(args.keyword)
+        if args.keyword and coarse:
+            # 关键词带班号/期数（如“算法六”）时同时搜更宽主题词（如“算法”），
+            # 才能找到“算法七”这类相近课程候选；不重复搜，也不拉全量班级。
+            by_id = {str(r.get("id")): r for r in recs}
+            for r in client.all_classes(search=coarse[0]):
+                by_id.setdefault(str(r.get("id")), r)
+            all_recs = list(by_id.values())
+        else:
+            all_recs = recs
+        hist_cache: dict = {}
+
+        def cached_progress(rec: dict, cd: date):
+            rid = rec.get("id")
+            nominal = sch.lesson_number(rec, cd)
+            total = sch.lesson_total(rec)
+            overrun = bool(total and nominal and nominal > total)
+            if not overrun:
+                return sch.estimate_progress(rec, cd)
+            if rid not in hist_cache:
+                try:
+                    hist_cache[rid] = (client.all_tests(int(rid)),
+                                       client.all_works(int(rid)))
+                except AscAuthError:
+                    raise
+                except AscError:
+                    hist_cache[rid] = None
+            if hist_cache[rid] is None:
+                p = sch.estimate_progress(rec, cd)
+                p.update({"lessonNo": None, "source": "unresolved",
+                          "needsReview": True})
+                return p
+            tests, works = hist_cache[rid]
+            return sch.estimate_progress(rec, cd, tests, works)
+
+        for rec in all_recs:
+            rid = rec.get("id")
+            if rid in seen or _is_delete(rec):
+                continue
+            if args.keyword and not (
+                    (sch.norm(args.keyword) in sch.class_name(rec))
+                    or any(tok in sch.class_name(rec) for tok in coarse)):
+                continue
+            start = sch.parse_date_loose(rec.get("startTime"))
+            if start and start > d:
+                continue
+            if start and (d - start).days > 240 and not (
+                    args.keyword and sch.norm(args.keyword) in sch.class_name(rec)):
+                continue
+            wd = sch.parse_weekdays(rec.get("weeks"))
+            if not wd:
+                continue
+            nominal = sch.lesson_number(rec, d)
+            total = sch.lesson_total(rec)
+            # 节假日校正最多让名义课次偏移几讲（真实案例 18→14）；
+            # 差太多的是早先已结束的班，不做逐次历史读取，避免扫描过慢。
+            if total and nominal and nominal > total + 8:
+                continue
+            cand_dates = sorted(
+                [d + timedelta(days=off) for off in range(-7, 8)
+                 if (d + timedelta(days=off)).weekday() in wd
+                 and (not start or d + timedelta(days=off) >= start)],
+                key=lambda x: (abs((x - d).days), x))
+            for cd in cand_dates:
+                if spec:
+                    segs = sch.parse_time_segments(rec.get("haveTime"))
+                    if not segs or not sch.time_matches(segs, spec):
+                        continue
+                p = cached_progress(rec, cd)
+                if p.get("source") == "completed" or p.get("needsReview"):
+                    continue
+                if lesson_filter and p.get("lessonNo") != int(lesson_filter):
+                    continue
+                item = class_brief(rec, cd, p)
+                if cd != d:
+                    reason = (f"邻近日期 {cd.isoformat()}（{sch.weekday_cn(cd)}）"
+                              f"{item.get('haveTime')} 是第{p.get('lessonNo')}次课，"
+                              f"距目标日 {abs((cd - d).days)} 天")
+                else:
+                    reason = "同一日期、相同时间段，但班级名与关键词不同"
+                item.update({"suggestDate": cd.isoformat(), "reason": reason})
+                suggestions.append(item)
+                seen.add(rid)
+                break
+        for it in extra[:10]:
+            if it.get("id") in seen:
+                continue
+            item = dict(it)
+            item.update({"suggestDate": d.isoformat(),
+                         "reason": "同一天不同时间段（未按 --time 过滤）"})
+            suggestions.append(item)
+            seen.add(it.get("id"))
+        for it in completed_items[:10]:
+            if it.get("id") in seen:
+                continue
+            st = sch.parse_date_loose(it.get("startTime"))
+            if st and (d - st).days > 240:
+                continue  # 很久以前的已结课班不往建议里堆
+            item = dict(it)
+            prog = it.get("progress") or {}
+            if prog.get("lessonNo"):
+                reason = (f"按记录该班目标日推定第{prog['lessonNo']}次课，共"
+                          f"{prog.get('declaredTotal') or '—'}次，已超过总课次（应已结课）")
+            else:
+                reason = "该班已结课"
+            item.update({"suggestDate": d.isoformat(), "reason": reason})
+            suggestions.append(item)
+            seen.add(it.get("id"))
+
     obj = {
         "ok": True,
         "date": d.isoformat(),
         "weekday": sch.weekday_cn(d),
         "time": args.time or "",
+        "lessonFilter": int(lesson_filter) if lesson_filter else None,
+        "dateNotes": date_notes,
         "count": len(all_items),
         "truncated": len(all_items) > len(items),
         "matches": items,
         "needs_review": review_items[:20],
+        "completed": completed_items[:20],
         "other_same_day": extra[:20] if not all_items else [],
+        "suggestions": suggestions[:15],
+        "ambiguity": [{"type": "date", "message": n} for n in date_notes],
     }
     lines = [f"日期 {d.isoformat()}（{sch.weekday_cn(d)}）"
-             + (f"  时间 {args.time}" if args.time else "")]
+             + (f"  时间 {args.time}" if args.time else "")
+             + (f"  第{lesson_filter}讲" if lesson_filter else "")]
+    for n in date_notes:
+        lines.append(f"提醒：{n}")
     if items:
         lines.append(f"找到 {len(items)} 个候选班级：")
         for it in items:
@@ -282,7 +450,7 @@ def cmd_find_class(args) -> int:
                 f"- id={it['id']} | {it['name']} | {it['weeks']} {it['haveTime']} | "
                 f"开班 {it['startTime'] or '—'} | {lesson}")
     else:
-        lines.append("没有匹配的班级（日期+时间段）。")
+        lines.append("没有匹配的班级（日期+时间段/关键词/课次）。")
         if review_items:
             lines.append("以下溢出候选缺少足够记录，不能确认是否仍开课，请人工核对：")
             for it in review_items[:12]:
@@ -290,11 +458,24 @@ def cmd_find_class(args) -> int:
                     f"- id={it['id']} | {it['name']} | {it['weeks']} {it['haveTime']} | "
                     f"名义第{it.get('progress', {}).get('nominalLessonNo') or '—'}次课，"
                     f"共{it.get('progress', {}).get('declaredTotal') or '—'}次")
+        if suggestions:
+            lines.append("可能想找的班级（请确认）：")
+            for it in suggestions[:12]:
+                lines.append(
+                    f"- id={it['id']} | {it['name']} | {it.get('haveTime')} | "
+                    f"{it.get('suggestDate')} | 第{it.get('lessonNo') or '—'}次课 | {it.get('reason')}")
         if extra:
             lines.append("同一天（未按时间过滤）的班级：")
             for it in extra[:20]:
                 lesson = f"第{it['lessonNo']}次课" if it.get("lessonNo") else "课次待核对"
                 lines.append(f"- id={it['id']} | {it['name']} | {it['haveTime']} | {lesson}")
+    if completed_items and (not items or lesson_filter):
+        lines.append("已结课/已完成班级：")
+        for it in completed_items[:12]:
+            prog = it.get("progress") or {}
+            lines.append(
+                f"- id={it['id']} | {it['name']} | {it['haveTime']} | "
+                f"推定第{prog.get('lessonNo') or '—'}次课 / 共{prog.get('declaredTotal') or '—'}次")
     emit(obj, args.json, lines)
     return 0
 
@@ -500,6 +681,7 @@ def find_reference_questions(client: AscClient, target: dict, d: date, kind: str
                           and not _is_delete(r)]
 
     tno = lesson_no
+    target_segs = sch.parse_time_segments(target.get("haveTime"))
     ranked = []
     for c in candidates:
         try:
@@ -525,10 +707,23 @@ def find_reference_questions(client: AscClient, target: dict, d: date, kind: str
             pick = _pick_reference_item(items, sess, tno, d)
         if not pick:
             continue
-        ranked.append((0 if named_evidence else 1, (d - sess).days, c, sess, pick))
+        csegs = sch.parse_time_segments(c.get("haveTime"))
+        same_slot = bool(target_segs and csegs and sch.time_matches(csegs, {"segments": target_segs}))
+        ranked.append((0 if named_evidence else 1, 0 if same_slot else 1,
+                       (d - sess).days, c, sess, pick, same_slot))
 
-    ranked.sort(key=lambda x: (x[0], x[1], str(x[2].get("id"))))
-    for _priority, _days, c, sess, pick in ranked:
+    ranked.sort(key=lambda x: (x[0], x[1], x[2], str(x[3].get("id"))))
+    considered = [
+        {
+            "classId": c.get("id"), "className": sch.class_name(c),
+            "itemId": (pick.get("testid") or pick.get("workid") or pick.get("id")),
+            "name": _item_name(pick), "sessionDate": sess.isoformat(),
+            "daysApart": (d - sess).days, "sameTimeSlot": same_slot,
+            "namedEvidence": bool(priority == 0),
+        }
+        for priority, _slot, _days, c, sess, pick, same_slot in ranked[:10]
+    ]
+    for priority, slot_pen, _days, c, sess, pick, same_slot in ranked:
         rid = pick.get("testid") or pick.get("workid") or pick.get("id")
         if rid in (None, ""):
             continue
@@ -540,6 +735,9 @@ def find_reference_questions(client: AscClient, target: dict, d: date, kind: str
             reason = f"同课程 {sch.class_name(c)} 的第 {tno} 次课在 {sess.isoformat()} 已上过，取其{what}《{_item_name(pick)}》"
         else:
             reason = f"同课程 {sch.class_name(c)} 最近一次（{sess.isoformat()}）{what}《{_item_name(pick)}》"
+        if len(ranked) > 1:
+            reason += ("（与目标班同一时间段，优先参考）" if same_slot
+                       else "（无同时间段候选，按日期最近选择）")
         ref = {
             "kind": kind,
             "classId": c.get("id"),
@@ -547,6 +745,8 @@ def find_reference_questions(client: AscClient, target: dict, d: date, kind: str
             "sessionDate": sess.isoformat(),
             "id": int(rid),
             "name": _item_name(pick),
+            "sameTimeSlot": bool(same_slot),
+            "candidatesConsidered": considered,
             "reason": reason,
         }
         return ref, qs
@@ -568,7 +768,7 @@ def _resolve_target_class(client: AscClient, args, d: date) -> tuple[dict, list[
         spec = sch.parse_time_spec(args.time) if args.time else None
         recs = _load_classes(client, args.keyword or "")
         raw = sch.match_classes(recs, d, spec, args.keyword or "", allow_overrun=True)
-        active, review = _assess_calendar(client, raw, d, force_evidence=True)
+        active, review, _completed = _assess_calendar(client, raw, d, force_evidence=True)
         if len(active) == 1:
             rec, progress, history = active[0]
         elif len(active) > 1:
@@ -585,6 +785,12 @@ def _resolve_target_class(client: AscClient, args, d: date) -> tuple[dict, list[
             raise CliError(
                 f"{d.isoformat()}（{sch.weekday_cn(d)}）{' ' + args.time if args.time else ''} "
                 "没有匹配到仍在开课的班级；请用 find-class 查看候选，或用 --class-id 指定。")
+
+    if args.class_id and getattr(args, "keyword", None):
+        kw = sch.norm(args.keyword)
+        if kw and kw not in sch.class_name(rec) and kw != str(rec.get("id")):
+            warnings.append(
+                f"班名冲突提示：你给的 --keyword“{args.keyword}”与所选班级“{sch.class_name(rec)}”不一致，已按 --class-id 继续。")
 
     # 日期与课表的软校验（不阻断，只提醒）
     wd = sch.parse_weekdays(rec.get("weeks"))
@@ -618,12 +824,61 @@ def _choose_segment(rec: dict, d: date, time_arg: str | None) -> tuple[int, int]
     raise CliError("这个班没有填上课时间段（haveTime），请用 --time 指定，如 --time 13:30-16:30")
 
 
-def build_plan(client: AscClient, args) -> dict:
-    kind = norm_kind(args.kind)
+def _prepare_context(client: AscClient, args) -> dict:
     d = sch.parse_user_date(args.date) if args.date else date.today()
+    date_notes = sch.date_ambiguity_notes(args.date, d) if args.date else []
     rec, warnings, progress, history = _resolve_target_class(client, args, d)
-    cid = int(rec.get("id"))
+    warnings = list(date_notes) + list(warnings)
+    ambiguity = [{"type": "date", "message": n} for n in date_notes]
+    expected = getattr(args, "lesson", None)
+    if expected is not None:
+        actual = progress.get("lessonNo")
+        if actual != int(expected):
+            msg = (f"课次冲突：你指定第{int(expected)}讲，但按现有记录/周历目标日"
+                   f"应为第{actual if actual is not None else '?'}讲，请核对日期或班级。")
+            warnings.append(msg)
+            ambiguity.append({
+                "type": "lesson_mismatch", "expected": int(expected),
+                "actual": actual, "message": msg,
+            })
+    if args.class_id and getattr(args, "keyword", None):
+        kw = sch.norm(args.keyword)
+        if kw and kw not in sch.class_name(rec) and kw != str(rec.get("id")):
+            msg = (f"班名冲突提示：你给的 --keyword“{args.keyword}”与所选班级"
+                   f"“{sch.class_name(rec)}”不一致，已按 --class-id 继续。")
+            ambiguity.append({
+                "type": "class_name_mismatch", "keyword": args.keyword,
+                "className": sch.class_name(rec), "message": msg,
+            })
     cs, ce = _choose_segment(rec, d, args.time)
+    return {
+        "d": d, "rec": rec, "progress": progress, "history": history,
+        "warnings": warnings, "ambiguity": ambiguity,
+        "dateNotes": date_notes, "cs": cs, "ce": ce,
+    }
+
+
+def build_plan(client: AscClient, args, kind: str | None = None,
+               ctx: dict | None = None) -> dict:
+    kind = norm_kind(kind or args.kind)
+    try:
+        orig_kind = norm_kind(args.kind, allow_both=True)
+    except CliError:
+        orig_kind = kind
+    if orig_kind == "both":
+        args = copy.copy(args)
+        if kind == "test":
+            args.ref_work_id = None
+        else:
+            args.ref_test_id = None
+    ctx = ctx or _prepare_context(client, args)
+    d = ctx["d"]
+    rec = ctx["rec"]
+    warnings = list(ctx["warnings"])
+    progress = ctx["progress"]
+    history = ctx["history"]
+    cid = int(rec.get("id"))
+    cs, ce = ctx["cs"], ctx["ce"]
     class_start = sch.dt_str(d, cs)
     class_end = sch.dt_str(d, ce)
     lesson_no = progress.get("lessonNo")
@@ -776,6 +1031,7 @@ def build_plan(client: AscClient, args) -> dict:
         "existingSameName": existing_same_name,
         "allowDuplicate": allow_dup,
         "warnings": warnings,
+        "ambiguity": list(ctx.get("ambiguity") or []),
     }
 
 
@@ -807,7 +1063,163 @@ def format_plan(plan: dict) -> list[str]:
                      + "；命名继承用 --follow-ref-style（显式参数优先）")
     for w in plan.get("warnings") or []:
         lines.append(f"提醒：{w}")
+    for a in plan.get("ambiguity") or []:
+        if a.get("message") and a["message"] not in (plan.get("warnings") or []):
+            lines.append(f"需确认：{a['message']}")
     lines.append(f"落库接口：{plan['create']['endpoint']} → {plan['add']['endpoint']}")
+    lines.append("确认无误后：同参数加 --apply 执行；改参数重新出方案。")
+    return lines
+
+
+def summarize_plan(plan: dict) -> dict:
+    return {
+        "ok": plan.get("ok", True),
+        "preview": plan.get("preview", True),
+        "kind": plan["kind"],
+        "kindLabel": plan["kindLabel"],
+        "date": plan["date"],
+        "weekday": plan["weekday"],
+        "class": plan["class"],
+        "progress": plan.get("progress"),
+        "name": plan["name"],
+        "nameSource": plan.get("nameSource"),
+        "describe": plan.get("describe"),
+        "schedule": plan["schedule"],
+        "visible": plan["visible"],
+        "answerVisible": plan["answerVisible"],
+        "questionCount": len(plan.get("questions") or []),
+        "questionList": [
+            f"{q.get('displayId') or '?'} {q.get('title') or ''}".strip()
+            for q in plan.get("questions") or []
+        ],
+        "reference": plan.get("reference"),
+        "existingSameName": plan.get("existingSameName") or [],
+        "allowDuplicate": plan.get("allowDuplicate", False),
+        "warnings": plan.get("warnings") or [],
+        "ambiguity": plan.get("ambiguity") or [],
+    }
+
+
+def format_plan_summary(plan: dict) -> list[str]:
+    first = plan.get("questions") or []
+    score = first[0].get("score") if first else 0
+    lines = [
+        f"【方案摘要】{plan['kindLabel']}（仅预览，未写站点）",
+        f"班级：id={plan['class']['id']} {plan['class']['name']}",
+        f"日期：{plan['date']}（{plan['weekday']}）"
+        + (f" · 第{plan['class']['lessonNo']}次课" if plan['class'].get('lessonNo') else ""),
+        f"名称：{plan['name']}（来源：{plan.get('nameSource', 'default')}）；描述：{plan.get('describe') or '—'}",
+        f"可见：{plan['visible']['start']} → {plan['visible']['end']}",
+        f"答案可见：{plan['answerVisible']['start']} → {plan['answerVisible']['end']}",
+    ]
+    if plan.get("questions"):
+        ids = "、".join((q.get("displayId") or f"id:{q.get('questionId')}")
+                        for q in plan["questions"])
+        lines.append(f"题目：{len(plan['questions'])} 道（每题 {score} 分）：{ids}")
+    else:
+        lines.append("题目：0 道")
+    if plan.get("reference"):
+        lines.append(f"参考来源：{plan['reference'].get('reason')}")
+    if plan.get("existingSameName"):
+        ids = ", ".join(str(x.get("id")) for x in plan["existingSameName"])
+        lines.append(f"同名预检：已存在同名记录（id={ids}）")
+    for w in plan.get("warnings") or []:
+        lines.append(f"提醒：{w}")
+    for a in plan.get("ambiguity") or []:
+        if a.get("message") and a["message"] not in (plan.get("warnings") or []):
+            lines.append(f"需确认：{a['message']}")
+    lines.append("确认无误后：同参数加 --apply 执行；改参数重新出方案。")
+    return lines
+
+
+def build_plan_bundle(client: AscClient, args) -> dict:
+    """生成课堂练习 + 家庭作业两份方案，共享班级/日期/课次/历史上下文。"""
+    ctx = _prepare_context(client, args)
+    plans = [build_plan(client, args, kind="test", ctx=ctx),
+             build_plan(client, args, kind="work", ctx=ctx)]
+    warnings: list[str] = []
+    for p in plans:
+        for w in p.get("warnings") or []:
+            if w not in warnings:
+                warnings.append(w)
+    return {
+        "ok": True,
+        "preview": True,
+        "kind": "both",
+        "date": ctx["d"].isoformat(),
+        "weekday": sch.weekday_cn(ctx["d"]),
+        "class": plans[0]["class"],
+        "progress": ctx["progress"],
+        "plans": plans,
+        "warnings": warnings,
+        "ambiguity": list(ctx.get("ambiguity") or []),
+    }
+
+
+def summarize_plan_bundle(bundle: dict) -> dict:
+    return {
+        "ok": True, "preview": True, "kind": "both",
+        "date": bundle["date"], "weekday": bundle["weekday"],
+        "class": bundle["class"], "progress": bundle.get("progress"),
+        "plans": [summarize_plan(p) for p in bundle["plans"]],
+        "warnings": bundle.get("warnings") or [],
+        "ambiguity": bundle.get("ambiguity") or [],
+    }
+
+
+def format_plan_bundle(bundle: dict, summary: bool = False) -> list[str]:
+    if summary:
+        lines = [f"【方案摘要】布置课堂练习 + 家庭作业（仅预览，未写站点）",
+                 f"班级：id={bundle['class']['id']} {bundle['class']['name']}",
+                 f"日期：{bundle['date']}（{bundle['weekday']}）"
+                 + (f" · 第{bundle['class'].get('lessonNo')}次课"
+                    if bundle["class"].get("lessonNo") else "")]
+        for p in bundle["plans"]:
+            first = p.get("questions") or []
+            ids = "、".join((q.get("displayId") or f"id:{q.get('questionId')}")
+                            for q in first)
+            lines.append(
+                f"- {p['kindLabel']}：{p['name']}（{len(first)} 道题）"
+                f"｜可见 {p['visible']['start']} → {p['visible']['end']}"
+                f"｜答案 {p['answerVisible']['start']} → {p['answerVisible']['end']}"
+                + (f"｜{ids}" if ids else ""))
+            if p.get("reference"):
+                lines.append(f"  参考：{p['reference'].get('reason')}")
+        for w in bundle.get("warnings") or []:
+            lines.append(f"提醒：{w}")
+        for a in bundle.get("ambiguity") or []:
+            if a.get("message") and a["message"] not in (bundle.get("warnings") or []):
+                lines.append(f"需确认：{a['message']}")
+        lines.append("确认无误后：同参数加 --apply 执行；改参数重新出方案。")
+        return lines
+    lines = [
+        "【方案】布置课堂练习 + 家庭作业（仅预览，未写站点）",
+        f"班级：id={bundle['class']['id']} {bundle['class']['name']}",
+        f"日期：{bundle['date']}（{bundle['weekday']}）"
+        + (f" · 第{bundle['class'].get('lessonNo')}次课"
+           if bundle["class"].get("lessonNo") else ""),
+    ]
+    for p in bundle["plans"]:
+        lines.append("")
+        lines.append(f"— {p['kindLabel']} —")
+        lines.append(f"名称：{p['name']}（来源：{p.get('nameSource', 'default')}）")
+        lines.append(f"可见时间：{p['visible']['start']} → {p['visible']['end']}")
+        lines.append(f"答案可见：{p['answerVisible']['start']} → {p['answerVisible']['end']}")
+        if p.get("questions"):
+            lines.append(f"题目（{len(p['questions'])} 道，每题 {p['questions'][0]['score']} 分）：")
+            for i, q in enumerate(p["questions"], 1):
+                lines.append(f"  {i}. {q.get('displayId') or '—'} {q.get('title') or ''}"
+                             f"（题库 id={q['questionId']}）")
+        else:
+            lines.append("题目：0 道")
+        if p.get("reference"):
+            lines.append(f"参考来源：{p['reference'].get('reason')}")
+    for w in bundle.get("warnings") or []:
+        lines.append(f"提醒：{w}")
+    for a in bundle.get("ambiguity") or []:
+        if a.get("message") and a["message"] not in (bundle.get("warnings") or []):
+            lines.append(f"需确认：{a['message']}")
+    lines.append("")
     lines.append("确认无误后：同参数加 --apply 执行；改参数重新出方案。")
     return lines
 
@@ -936,6 +1348,70 @@ def execute_plan(client: AscClient, plan: dict) -> dict:
     }
 
 
+def _guard_apply_progress(plan: dict, args) -> None:
+    progress = plan.get("progress") or {}
+    if progress.get("source") == "completed":
+        raise CliError(
+            "目标日已超过该班总课次，按历史记录推定课程已结束；未写入站点。请核对日期或班级。",
+            stage="progress_review")
+    if progress.get("needsReview"):
+        explicit_ref = bool(args.ref_test_id or args.ref_work_id)
+        explicit_questions = bool(str(args.questions or "").strip())
+        if args.name is None or not (explicit_questions or explicit_ref):
+            raise CliError(
+                "目标班课次尚待核对，已停止写入。请先核对进度，"
+                "并在同一条 apply 命令里显式给出 --name，以及 --questions 或 "
+                "--ref-test-id/--ref-work-id；不要只依赖自动推算。",
+                stage="progress_review")
+
+
+def execute_plan_bundle(client: AscClient, plans: list[dict]) -> dict:
+    results: dict[str, dict] = {}
+    for plan in plans:
+        kind = plan["kind"]
+        label = "课堂练习" if kind == "test" else "家庭作业"
+        try:
+            results[kind] = execute_plan(client, plan)
+        except CliError as e:
+            msg = f"{label}（{plan.get('name') or ''}）阶段失败：{e}"
+            extra = {k: v for k, v in e.payload.items() if k not in ("ok", "error")}
+            extra.update({
+                "failedKind": kind, "failedName": plan.get("name"),
+                "results": results, "partial": bool(results),
+            })
+            raise CliError(msg, **extra)
+    warnings: list[str] = []
+    for res in results.values():
+        for w in res.get("warnings") or []:
+            if w not in warnings:
+                warnings.append(w)
+    return {"ok": True, "kind": "both", "results": results,
+            "warnings": warnings}
+
+
+def summarize_apply_result(res: dict) -> dict:
+    return {
+        "ok": res.get("ok", True),
+        "kind": res.get("kind"),
+        "created": res.get("created"),
+        "questionsAdded": res.get("questionsAdded"),
+        "readback": res.get("readback"),
+        "warnings": res.get("warnings") or [],
+    }
+
+
+def format_apply_bundle(res: dict) -> list[str]:
+    lines = ["已布置课堂练习 + 家庭作业"]
+    for kind, label in (("test", "课堂练习"), ("work", "家庭作业")):
+        sub = (res.get("results") or {}).get(kind)
+        if not sub:
+            continue
+        lines.append(f"")
+        lines.append(f"— {label} —")
+        lines.extend(format_apply_result(sub))
+    return lines
+
+
 def format_apply_result(res: dict) -> list[str]:
     label = res["created"]["kindLabel"]
     lines = [f"已创建{label} #{res['created']['id']}：{res['created']['name']}",
@@ -1042,13 +1518,15 @@ def cmd_list(args) -> int:
 
 # ---------- argparse ----------
 
-def add_kind(p):
-    p.add_argument("--kind", required=True,
-                   help="test/班测/课堂练习/测试 或 work/作业/家庭作业")
+def add_kind(p, allow_both: bool = False):
+    help_text = "test/班测/课堂练习/测试 或 work/作业/家庭作业"
+    if allow_both:
+        help_text += "；both/全部=同时生成课堂练习与作业"
+    p.add_argument("--kind", required=True, help=help_text)
 
 
 def add_assign_args(p):
-    add_kind(p)
+    add_kind(p, allow_both=True)
     p.add_argument("--class-id", type=int, default=None)
     p.add_argument("--date", default=None, help="YYYY-MM-DD / 今天 / 明天 / 后天 / 12月27日")
     p.add_argument("--time", default=None, help="上课时间段，如 13:30-16:30 或只写 13:30")
@@ -1075,6 +1553,10 @@ def add_assign_args(p):
     p.add_argument("--visible-end", default=None)
     p.add_argument("--answer-start", default=None)
     p.add_argument("--answer-end", default=None)
+    p.add_argument("--lesson", type=int, default=None,
+                   help="老师口述的目标课次（如 14）；与推算课次不一致时给出冲突提示")
+    p.add_argument("--summary", action="store_true",
+                   help="精简输出/JSON：省略落库 payload 模板和逐题完整结构")
     p.add_argument("--json", action="store_true")
 
 
@@ -1084,8 +1566,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("find-class", help="按日期+时间段找班级")
     p.add_argument("--date", required=True)
-    p.add_argument("--time", default=None)
+    p.add_argument("--time", default=None, help="如 13:30-16:30、13:30、上午/下午/晚上/午班/晚班")
     p.add_argument("--keyword", default=None)
+    p.add_argument("--lesson", type=int, default=None, help="只保留目标日上第 N 讲的班级")
     p.add_argument("--limit", type=int, default=40)
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_find_class)
@@ -1120,26 +1603,45 @@ def build_parser() -> argparse.ArgumentParser:
 
 def cmd_plan_or_apply(args) -> int:
     client = AscClient()
-    plan = build_plan(client, args)
-    if not args.apply:
-        emit(plan, args.json, format_plan(plan))
+    kind = norm_kind(args.kind, allow_both=True)
+    summary = bool(getattr(args, "summary", False))
+    if kind == "both":
+        bundle = build_plan_bundle(client, args)
+        if not args.apply:
+            if summary:
+                emit(summarize_plan_bundle(bundle), args.json,
+                     format_plan_bundle(bundle, summary=True))
+            else:
+                emit(bundle, args.json, format_plan_bundle(bundle))
+            return 0
+        for plan in bundle["plans"]:
+            _guard_apply_progress(plan, args)
+        result = execute_plan_bundle(client, bundle["plans"])
+        if summary:
+            compact = {"ok": True, "kind": "both",
+                       "results": {k: summarize_apply_result(v)
+                                   for k, v in result["results"].items()},
+                       "warnings": result.get("warnings") or []}
+            emit(compact, args.json, format_apply_bundle(result))
+        else:
+            emit(result, args.json, format_apply_bundle(result))
         return 0
-    progress = plan.get("progress") or {}
-    if progress.get("source") == "completed":
-        raise CliError(
-            "目标日已超过该班总课次，按历史记录推定课程已结束；未写入站点。请核对日期或班级。",
-            stage="progress_review")
-    if progress.get("needsReview"):
-        explicit_ref = bool(args.ref_test_id or args.ref_work_id)
-        explicit_questions = bool(str(args.questions or "").strip())
-        if args.name is None or not (explicit_questions or explicit_ref):
-            raise CliError(
-                "目标班课次尚待核对，已停止写入。请先核对进度，"
-                "并在同一条 apply 命令里显式给出 --name，以及 --questions 或 "
-                "--ref-test-id/--ref-work-id；不要只依赖自动推算。",
-                stage="progress_review")
+
+    plan = build_plan(client, args, kind=kind)
+    if not args.apply:
+        if summary:
+            emit(summarize_plan(plan), args.json,
+                 format_plan_summary(plan) if not args.json else [])
+        else:
+            emit(plan, args.json, format_plan(plan) if not args.json else [])
+        return 0
+    _guard_apply_progress(plan, args)
     result = execute_plan(client, plan)
-    emit(result, args.json, format_apply_result(result))
+    if summary:
+        emit(summarize_apply_result(result), args.json,
+             format_apply_result(result) if not args.json else [])
+    else:
+        emit(result, args.json, format_apply_result(result) if not args.json else [])
     return 0
 
 

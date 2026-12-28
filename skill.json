@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
-  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级、按教学记录校正实际课次、创建班测或作业、按指定题目或同课程同讲参考组题，可继承历史命名风格并在写入前防同名重复。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
-  "version": "0.4.0",
+  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习（班测）/ 家庭作业——按描述时间定位班级（支持上午/下午/晚上等口语时间、--lesson 课次筛选与邻近日期候选提示）、按教学记录校正实际课次、创建班测或作业、按指定题目或同课程同讲参考组题，可继承历史命名风格并在写入前防同名重复；支持 --kind both 一次布置课堂练习+作业与 --summary 精简输出。用户说“登录”或首次使用缺少凭据时，可直接打开本机登录页手动输入手机号和密码。",
+  "version": "0.5.0",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -34,6 +34,18 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.5.0",
+      "notes": [
+        "find-class 支持口语时间段（上午/下午/晚上/午班/晚班）与 --lesson N 筛选；输出新增 completed（已结课/已完成）、suggestions（同一天其他时间段/邻近日期/相近课程，带 suggestDate 和 reason）以及 dateNotes/ambiguity 日期歧义提示",
+        "相对日期支持本周六/下周六/裸周六（周一为一周起点），并对跨年、“下周六 vs 最近周六”等歧义给出结构化提示，不自动改日期或班级",
+        "plan/apply 新增 --kind both：共享班级、日期、时间段、历史和进度一次生成课堂练习+作业两份方案并顺序写入；单边失败返回 partial/results/failedKind/createdId，只续跑失败项",
+        "plan/apply 新增 --summary：精简 JSON/文本输出，不展开 create.payload、add.payloadTemplate 等落库模板；完整结构仍由普通 --json 返回",
+        "plan 增加 --lesson 预期课次校验与关键词/班名冲突提示，输出结构化 ambiguity（lesson_mismatch/class_name_mismatch/date）与 warnings",
+        "自动参考选取优先同时间段候选再按日期最近，reference 增加 sameTimeSlot 与 candidatesConsidered 候选比较理由",
+        "离线回归扩充到 56 项（新增口语时间、相对日期歧义、邻近日期建议、both 方案/写入与单边失败、summary、冲突引导、同时间段优先参考），更新 SKILL.md、README 与跨平台命令说明"
+      ]
+    },
     {
       "version": "0.4.0",
       "notes": [

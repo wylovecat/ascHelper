@@ -90,6 +90,59 @@ def add_holiday_fixture(state: "FakeState") -> None:
     }
 
 
+def add_algorithm_seven_fixture(state: "FakeState") -> None:
+    """26 秋算法七期：上午班在 2027-01-02 上第 14 讲；周日班已提前上过第 14 讲。"""
+    morning = _class(1110, "(26秋)CSP-S组算法七期(教学服务)",
+                     ["星期六"], "08:30-11:30", "2026-09-05")
+    morning["classroomNum"] = list(range(1, 15))
+    ref = _class(1111, "(26秋)CSP-S组算法七期(教学服务)",
+                 ["星期日"], "17:20-20:20", "2026-09-06")
+    ref["classroomNum"] = list(range(1, 15))
+    state.classes.extend([morning, ref])
+
+    def row(kind, rid, name, created, n):
+        return {"testid" if kind == "test" else "workid": rid,
+                ("testName" if kind == "test" else "workName"): name,
+                "createTime": created, "endTime": "2028-01-01 08:00:00",
+                "sum": n, "crater": "测试老师"}
+
+    state.tests[1110] = [
+        row("test", 5110, "12_状压DP", "2026-12-19 08:00:00", 3),
+        row("test", 5111, "13_DP优化", "2026-12-26 08:30:00", 3),
+    ]
+    state.works[1110] = [
+        row("work", 6110, "12_作业", "2026-12-19 11:00:00", 2),
+        row("work", 6111, "13_作业", "2026-12-26 11:30:00", 2),
+    ]
+    state.tests[1111] = [
+        row("test", 5902, "14_期末", "2026-12-20 17:00:00", 3),
+    ]
+    state.works[1111] = [
+        row("work", 6902, "14_复习", "2026-12-20 20:00:00", 2),
+    ]
+    state.test_questions[5902] = [
+        {"score": 100, "topicId": "T0436", "topicName": "算法七_期末_06",
+         "id": 201, "quesTypeId": 5},
+        {"score": 100, "topicId": "T0795", "topicName": "算法七_期末_07",
+         "id": 202, "quesTypeId": 5},
+    ]
+    state.work_questions[6902] = [
+        {"score": "100", "topicId": "A0502", "topicName": "中位数2",
+         "id": 203, "quesTypeId": 5},
+        {"score": "100", "topicId": "A1513", "topicName": "压缩比",
+         "id": 204, "quesTypeId": 5},
+    ]
+    state.test_details[5902] = {
+        "id": 5902, "testName": "14_期末", "testClassroom": 1111,
+        "testType": "IOI", "testDescribe": "1",
+        "testCreatetime": "2026-12-20 17:00:00",
+    }
+    state.work_details[6902] = {
+        "id": 6902, "workName": "14_复习", "workClassroom": 1111,
+        "workDescribe": "1", "workCreatetime": "2026-12-20 20:00:00",
+    }
+
+
 class FakeState:
     def __init__(self):
         self.requests: list[dict] = []
@@ -159,6 +212,7 @@ class FakeState:
         self.next_test_id = 7001
         self.next_work_id = 8001
         self.fail_add_topics = False
+        self.fail_add_topics_kind = None  # None / "test" / "work"
         self.fail_create = False
         self.auth_token = TOKEN
 
@@ -341,7 +395,7 @@ def make_handler(state: FakeState):
                 return self._send({"code": 200, "msg": "成功", "data": data})
 
             if path == "/teacher/addClassTestList":
-                if state.fail_add_topics:
+                if state.fail_add_topics or state.fail_add_topics_kind == "test":
                     return self._send({"code": 500, "msg": "网络出现错误，请刷新界面!",
                                        "data": None})
                 for it in (body or {}).get("list") or []:
@@ -364,7 +418,7 @@ def make_handler(state: FakeState):
                 return self._send({"code": 200, "msg": "成功", "data": wid})
 
             if path == "/workTeacher/addTWorkTopic":
-                if state.fail_add_topics:
+                if state.fail_add_topics or state.fail_add_topics_kind == "work":
                     return self._send({"code": 500, "msg": "网络出现错误，请刷新界面!",
                                        "data": None})
                 for it in (body or {}).get("list") or []:

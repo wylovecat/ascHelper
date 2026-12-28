@@ -92,8 +92,22 @@ def parse_time_segments(value) -> list[tuple[int, int]]:
     return out
 
 
+# 口语时间段按“班级上课开始时间”落在哪个窗口判断，而不是直接拿区间相交，
+# 避免“下午”把 17:20 开始的晚班也算进去。
+_NATURAL_TIME = {
+    "上午班": (6 * 60, 12 * 60), "上午": (6 * 60, 12 * 60),
+    "早上": (6 * 60, 12 * 60), "早晨": (6 * 60, 12 * 60),
+    "下午班": (12 * 60, 17 * 60), "下午": (12 * 60, 17 * 60),
+    "午后": (12 * 60, 17 * 60), "午班": (12 * 60, 17 * 60),
+    "中午": (11 * 60, 14 * 60),
+    "晚班": (17 * 60, 24 * 60), "晚上": (17 * 60, 24 * 60),
+    "晚间": (17 * 60, 24 * 60), "傍晚": (17 * 60, 24 * 60),
+    "白天": (6 * 60, 17 * 60),
+}
+
+
 def parse_time_spec(value) -> dict | None:
-    """--time 的解析：接受 "13:30"、"13:30-16:30"、"13:30-16:30|18:00-20:00"。"""
+    """--time 的解析：接受 "13:30"、"13:30-16:30"、多段，以及“上午/下午/晚上/午班/晚班”。"""
     if not value:
         return None
     text = norm(value).replace("：", ":").replace("｜", "|")
@@ -101,6 +115,7 @@ def parse_time_spec(value) -> dict | None:
         text = text.replace(ch, "-")
     text = re.sub(r"\s*-\s*", "-", text)
     specs = []
+    windows = []
     for part in re.split(r"[|;、,，\s]+", text):
         if not part:
             continue
@@ -113,12 +128,19 @@ def parse_time_spec(value) -> dict | None:
         a = parse_clock(part)
         if a is not None:
             specs.append((a, None))  # 只给开始时间
-    return {"segments": specs} if specs else None
+            continue
+        # 支持“上午”“下午班”等口语词；复合词优先（先匹配更长的词）。
+        for label in sorted(_NATURAL_TIME, key=len, reverse=True):
+            if part == label:
+                windows.append(_NATURAL_TIME[label])
+                break
+    out = {"segments": specs, "start_windows": windows}
+    return out if specs or windows else None
 
 
 def time_matches(rec_segments: list[tuple[int, int]], spec: dict) -> bool:
-    """班级 haveTime 与 --time 的匹配：区间重叠（或开始时间相同）即命中。"""
-    for s, e in spec["segments"]:
+    """班级 haveTime 与 --time 的匹配：区间重叠（或开始时间相同）或落在口语时间窗内。"""
+    for s, e in spec.get("segments") or []:
         for rs, re_ in rec_segments:
             if e is None:
                 if rs == s:
@@ -126,6 +148,10 @@ def time_matches(rec_segments: list[tuple[int, int]], spec: dict) -> bool:
             else:
                 if rs < e and s < re_:
                     return True
+    for a, b in spec.get("start_windows") or []:
+        for rs, _re in rec_segments:
+            if a <= rs < b:
+                return True
     return False
 
 
@@ -144,13 +170,74 @@ def parse_date_loose(value) -> date | None:
     return None
 
 
+_REL_WEEKDAY = re.compile(
+    r"^(下下|下|本|这)?(?:周|星期)([一二三四五六日天])$")
+
+
+def _resolve_weekday(text: str, today: date) -> tuple[date | None, str | None, int | None]:
+    """解析“周六 / 本周六 / 下周三”：周一为一周起点。返回 (日期, 前缀, 星期)。"""
+    m = _REL_WEEKDAY.fullmatch(norm(text))
+    if not m:
+        return None, None, None
+    prefix, day_char = m.group(1), m.group(2)
+    wd = _WD_MAP.get(day_char)
+    if wd is None:
+        return None, None, None
+    if prefix is None:
+        delta = (wd - today.weekday()) % 7
+        return today + timedelta(days=delta), None, wd
+    monday = today - timedelta(days=today.weekday())
+    if prefix == "下":
+        offset = 7
+    elif prefix == "下下":
+        offset = 14
+    else:
+        offset = 0
+    return monday + timedelta(days=offset + wd), prefix, wd
+
+
+def date_ambiguity_notes(text: str, resolved: date | None = None,
+                         today: date | None = None) -> list[str]:
+    """对“周六/下周六/本周六”等口述日期给出歧义或跨年提示（只提示，不改日期）。"""
+    t = norm(text)
+    today = today or date.today()
+    resolved = resolved or parse_user_date(t, today)
+    m = _REL_WEEKDAY.fullmatch(t)
+    if not m:
+        return []
+    prefix, day_char = m.group(1), m.group(2)
+    wd = _WD_MAP.get(day_char)
+    if wd is None or resolved is None:
+        return []
+    notes: list[str] = []
+    wd_cn = CN_WEEKDAYS[wd]
+    if prefix is None:
+        notes.append(
+            f"日期“{t}”未说明本周/下周，按最近即将到来的{wd_cn}解析为 {resolved.isoformat()}；请确认。")
+    else:
+        nearest = today + timedelta(days=(wd - today.weekday()) % 7)
+        if nearest != resolved:
+            notes.append(
+                f"“{t}”按周一为一周起点解析为 {resolved.isoformat()}；"
+                f"最近即将到来的{wd_cn}是 {nearest.isoformat()}，请确认指哪一天。")
+    if resolved.year != today.year:
+        notes.append(
+            f"日期跨年：解析为 {resolved.isoformat()}（今天 {today.isoformat()}），请确认。")
+    if prefix in ("本", "这") and resolved < today:
+        notes.append(f"“{t}”解析为 {resolved.isoformat()}，已经早于今天 {today.isoformat()}。")
+    return notes
+
+
 def parse_user_date(text: str, today: date | None = None) -> date:
-    """--date 的宽松解析：ISO / 2026年12月27日 / 12月27日 / 今天明天后天昨天。"""
+    """--date 的宽松解析：ISO / 2026年12月27日 / 12月27日 / 今天明天后天昨天 / 本周六/下周六。"""
     t = norm(text)
     today = today or date.today()
     rel = {"今天": 0, "明日": 1, "明天": 1, "后天": 2, "昨天": -1}
     if t in rel:
         return today + timedelta(days=rel[t])
+    wd_date, _prefix, _wd = _resolve_weekday(t, today)
+    if wd_date is not None:
+        return wd_date
     d = parse_date_loose(t)
     if d:
         return d

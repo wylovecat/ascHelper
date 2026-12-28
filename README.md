@@ -9,7 +9,7 @@
 | # | 功能 | 说明 |
 |---|---|---|
 | 0 | 登录 / 首次登录 | 打开本机浏览器登录页，教师手动输入手机号和密码；保存凭据并继续原任务 |
-| 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 校正实际课次 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程同讲的题）；可继承历史命名风格、写前防同名重复 |
+| 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 校正实际课次 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程同讲的题）；可继承历史命名风格、写前防同名重复；支持口语时间段/口语课次筛选、邻近日期候选提示、一次生成并写入「课堂练习+作业」（`--kind both`）和 `--summary` 精简输出 |
 
 后续功能按使用需要追加。
 
@@ -37,22 +37,27 @@ tests/
 # 1) 登录：打开本机浏览器登录页，手动输入手机号 + 密码；保存到 ~/.config/asc-helper/auth.json
 python scripts/asc_api.py login
 
-# 2) 按时间找班
+# 2) 按时间找班（也支持 --time 上午/下午/晚上、--lesson 14）
 python scripts/assign.py find-class --date 2026-12-27 --time 13:30
 
 # 3) 出方案（只读，不发写请求）
 python scripts/assign.py plan --kind test --class-id 12851 --date 2026-12-27
+# 课堂练习 + 作业一次出方案（--summary 精简输出，不展开落库模板）
+python scripts/assign.py plan --kind both --class-id 11749 --date 2027-01-02 --time 08:30-11:30 --follow-ref-style --summary
 
 # 4) 老师确认后落库
 python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27
 ```
 
-Windows 本机若 `python3` 指向失效的 WindowsApps 别名，请改用 `python`；其他系统若只提供 `python3`，替换即可。
+跨平台命令说明：Windows 本机若 `python3` 指向失效的 WindowsApps 别名，请改用 `python`；Linux/macOS 通常直接用 `python3`（没有 `python` 时把示例里的 `python` 换成 `python3`）。
 
 `login` 不带 `--phone` 时会启动只监听 `127.0.0.1` 的临时登录页并自动打开浏览器，提交成功后命令返回 JSON。`--no-open` 只打印地址（仍等待提交），`--timeout 秒数` 修改等待上限（默认 300）。在交互式终端首次直接运行 `assign.py` 且没有凭据时，也会自动打开登录页，登录成功后继续原命令；Agent 看到 `AUTH_REQUIRED` 或登录提示时，会先启动登录页。
 
-没有指定题目时，`plan` 会自动从「同课程、已上过同一课次」的班级里找对应的班测/作业作参考；
+`find-class` 支持口语时间段（`上午/下午/晚上/午班/晚班`）与 `--lesson N` 筛选；没有命中时会返回 `completed`、`suggestions`（同一天不同时间段/邻近日期/相近课程，带 `suggestDate` 与 `reason`）和日期歧义提示，Agent 应把候选交给老师确认，不自动改日期或班级。
+
+没有指定题目时，`plan` 会自动从「同课程、已上过同一课次」的班级里找对应的班测/作业作参考；多个候选时优先名称明确同讲、其次与目标班同一时间段、再按日期最近，并在 `reference.sameTimeSlot` / `candidatesConsidered` 记录比较理由。
 也可以 `--questions "A0647,A0655"` 指定题目，或 `--ref-class-id/--ref-test-id` 指定参考。
+`plan`/`apply` 传 `--lesson N` 可校验老师口述课次，与推算不一致时在 `warnings` 和结构化 `ambiguity` 中提示；`--kind both` 一次生成/写入课堂练习和作业，单边失败时返回 `partial`、`results`、`failedKind`、`createdId` 供只续跑失败项。
 
 课次先尝试用本班已有班测/作业名称里的讲次编号校正，自然周 `startTime + weeks` 只是名义值（节假日停课会让它偏大）；
 结果看 `plan["progress"]` 与 `warnings`。证据不足会标 `needsReview`，不会猜课次或盲目写入。
@@ -75,7 +80,7 @@ Windows 下用 UTF-8 模式运行（否则子进程可能按 GBK 解码 UTF-8 �
 PYTHONUTF8=1 python -m unittest discover -s tests -v
 ```
 
-全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。共 47 项（含 5 项登录页回归、11 项节假日课次/命名/防重回归）；
+全部走本地 fake 站点（`tests/fake_asc.py`），不触达真实爱思创站点。共 56 项（含 5 项登录页回归），覆盖口语时间段/相对日期、邻近日期候选、课堂练习+作业 both、summary 精简输出、冲突引导和同时间段优先参考；
 Windows 上已跳过 POSIX `0600` 权限位断言。
 
 ## 已知边界
@@ -87,7 +92,8 @@ Windows 上已跳过 POSIX `0600` 权限位断言。
   （`schedule.lesson_no_from_name`，如 `13_树形DP2`），把最近记录日期（±7 天内）吸附到上课日，再顺推到目标日；
   没有记录时退回自然周，若同时超过 `classroomNum` 上限则标 `needsReview`，不判已结课也不猜最后一讲。
   依赖教师按既有习惯命名；证据不足时需显式核对并用 `--name`、`--questions/--ref-*` 出方案。
-- 自动参考优先选同课程班“名称编号等于目标讲次且创建早于目标日”的记录；只有名称无法提供编号证据时才回退旧日期法。
+- 自动参考优先选同课程班“名称编号等于目标讲次且创建早于目标日”的记录；多个候选时按「同时间段优先 → 日期最近」排序，只有名称无法提供编号证据时才回退旧日期法。
+- `find-class` 的 `suggestions` 只是提示，不会自动改日期/班级；日期口语词（本周六/下周六/裸周六）会给出歧义/跨年提示，仍需老师确认。
 - `--follow-ref-style` 继承命名风格的参考项必须可读；`--allow-duplicate` 只应作为老师明确要求同名时的逃生口。
 - 登录页只监听 `127.0.0.1`，并带有一次性路径 token；请勿转发地址。登录成功或超时后登录页进程会关闭。
 

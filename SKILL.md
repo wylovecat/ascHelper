@@ -42,7 +42,8 @@ metadata:
 ## 0. 登录与鉴权（先看）
 
 所有请求都走 `scripts/asc_api.py`（已统一节流 0.15s、错误分类），**不要自己另写 curl**。
-本机 Windows 用 `python`（`python3` 的 WindowsApps 别名在这台机器不可用）；如果系统只有 `python3`，替换即可。
+
+> 跨平台命令说明：Windows 本机用可执行 Python 3 的 `python`（`python3` 的 WindowsApps 别名可能失效）；Linux/macOS 通常用 `python3`（没有 `python` 时把示例里的 `python` 换成 `python3` 即可）。
 
 ### 0.1 用户说“登录” / 首次使用：直接打开登录页
 
@@ -89,17 +90,21 @@ python scripts/asc_api.py login
 | 项 | 怎么定 |
 |---|---|
 | 类型 `kind` | 「课堂练习 / 班测 / 测试」→ `test`；「作业 / 家庭作业」→ `work` |
-| 时间 | 先把「今天/明天/周六/下周三/12月27日」换成绝对日期 `YYYY-MM-DD`（以会话当前日期为准）；有时间段就带上 `--time 13:30` 或 `13:30-16:30`。**跨年、指代不明（如“周六”有歧义）→ 问用户**。 |
-| 班级 | 用日期 + 时间段去匹配（`find-class`）；老师说了班名/班号就加 `--keyword` 或直接 `--class-id` |
+| 类型 | 同时要「课堂练习/班测」和「作业/家庭作业」时用 `--kind both`，共享班级、日期、时间段和课次进度一次出两份方案/写入 |
+| 时间 | 先把「今天/明天/周六/下周三/12月27日」换成绝对日期 `YYYY-MM-DD`（以会话当前日期为准）；CLI 也支持 `本周六/下周六/周六` 并会在 `dateNotes`/`ambiguity` 提示歧义与跨年。有时间段带上 `--time 13:30`、`13:30-16:30` 或口语 `上午/下午/晚上/午班/晚班`。**跨年、指代不明 → 先问用户确认**。 |
+| 班级 | 用日期 + 时间段匹配（`find-class`）；老师说了班名/班号就加 `--keyword` 或直接 `--class-id`；老师口述了第 N 讲时加 `--lesson N`，`plan` 也用它做冲突提示 |
 | 题目 | 老师给了题号/题名 → `--questions "A0647,A0655"`；**没给 → 不加 `--questions`，自动从同课程已上过的班参考**（`--auto-ref` 是默认行为） |
 
 ### 1.2 找班（只读）
 
 ```bash
-python scripts/assign.py find-class --date 2026-12-27 --time 13:30 --json
+python scripts/assign.py find-class --date 2027-01-02 --time 上午 --lesson 14 --keyword 算法 --json
 ```
 
-- **0 个命中** → 先看 `other_same_day`（同日仍在开课的其它时间段）；若 `needs_review` 非空，说明这些班自然周已超过总课次但缺少足够记录、无法确认是否开课，别直接当已结课，也别猜课次，请老师核对。
+- `--time` 支持精确时间/区间/多段，也支持口语 `上午/下午/晚上/午班/晚班`（按班级开始时间落在哪个窗口匹配；精确区间优先）。
+- `--lesson N` 只保留校正后目标日上第 N 讲的班级。
+- 输出新增：`completed`（已结课/已完成班级）、`suggestions`（同一天不同时间段、邻近日期或相近课程，带 `suggestDate` 与 `reason`）、`dateNotes` 和结构化 `ambiguity`。
+- **0 个命中** → 先看 `suggestions`、`other_same_day`、`completed` 与 `needs_review`。例如“下周六上午算法六第14讲”实际可能是前一个周六上午的算法七期第14讲，`suggestions` 会给出候选；**只提示，不要自动改日期或班级**，请老师确认后再用 `--class-id` 继续。若 `needs_review` 非空，说明缺少足够记录无法确认是否开课，别直接当已结课也别猜课次。
 - **多个命中** → 把候选（id、班名、周几、时间段、第几次课）列给老师选，然后用 `--class-id <ID>` 继续。**不要猜。**
 - **1 个命中** → 直接继续。
 
@@ -108,16 +113,21 @@ python scripts/assign.py find-class --date 2026-12-27 --time 13:30 --json
 ```bash
 python scripts/assign.py plan --kind test --class-id <ID> --date 2026-12-27 \
   [--questions "A0647,A0655"] [--time 13:30-16:30] [--name "..."] [--json]
+# 同时布置课堂练习和复习作业：共享班级/日期/时间段/课次，一次出两份方案
+python scripts/assign.py plan --kind both --class-id <ID> --date 2027-01-02 \
+  --time 08:30-11:30 --follow-ref-style --summary --json
 ```
 
-`plan` 只读、不写站点。把下面几项摘要给老师确认（**不要贴整段 JSON**，用条列）：
+`plan` 只读、不写站点。`--kind both` 返回 `plans`（test + work 两份），共享同一份班级、进度和历史上下文；单类型仍返回单个方案结构。
+`--summary` 输出精简 JSON/文本：不含 `create.payload`、`add.payloadTemplate` 等落库模板，完整结构用不带 `--summary` 的 `--json` 获取。
+把下面几项摘要给老师确认（**不要贴整段 JSON**，用条列）：
 
 - 班级（id + 班名）与第几次课
-- 班测/作业名称
+- 班测/作业名称（`--kind both` 时分别列出两份）
 - 可见时间、答案可见时间
 - 题目清单（题号 + 题名，共几道）
 - 参考来源（自动参考时：哪个班、哪次班测/作业、为什么是它；`styleHint` 给出参考项与本班最近的命名）
-- `progress` / `warnings`（尤其“按自然周顺推第 17 次、按记录校正为第 14 次”之类的校正，以及同名提醒）
+- `progress` / `warnings` / `ambiguity`（尤其“按自然周顺推第 17 次、按记录校正为第 14 次”之类的校正、同名提醒，以及 `--lesson` 与推算课次冲突、`--keyword` 与 `--class-id` 班名不符、相对日期歧义/跨年提醒）
 
 老师确认无误（或改参数重新 `plan`）后，再走下一步。
 
@@ -128,6 +138,8 @@ python scripts/assign.py plan --kind test --class-id <ID> --date 2026-12-27 \
 ```bash
 python scripts/assign.py apply --kind test --class-id <ID> --date 2026-12-27 \
   [--questions "..."] [--json]
+python scripts/assign.py apply --kind both --class-id <ID> --date 2027-01-02 \
+  --time 08:30-11:30 --follow-ref-style --json
 ```
 
 `apply` 会：同名预检 → 建班测/作业 → 挂题 → 回读核验，并输出：
@@ -136,6 +148,7 @@ python scripts/assign.py apply --kind test --class-id <ID> --date 2026-12-27 \
 - `readback`：回读到的题目数是否与预期一致、缺哪些
 - 同班同类型**已有同名**时，在创建请求之前停止并返回 `stage=duplicate_check` 与已有 id；只有老师确认确实要同名新建，显式加 `--allow-duplicate` 才放行。
 - `progress.needsReview=true` 时默认不写；请先核对课次，并在 apply 同一条命令显式给 `--name` 以及 `--questions` 或 `--ref-test-id/--ref-work-id`。源为 `completed`（已超过总课次）时拒绝写入。
+- `--kind both` 顺序写入两份结果（返回 `results`）；如果一项成功一项失败，返回 `partial=true`、`failedKind`、`stage`、`createdId` 等信息，**不要重跑整个 both**，只按回执用 `add-questions` 续跑失败项。
 - 若「已创建成功但挂题失败」：**不要重复创建**；按回执提示用
   `add-questions --kind test --id <新ID> --questions "..." --apply` 续跑。
 
@@ -194,13 +207,15 @@ python scripts/assign.py list --kind test --class-id <ID> --json
    排除当前班；可用 `--ref-class-id` 指定。
 2. **先定真实课次**：优先读本班已有班测/作业名里的课次编号（如 `13_树形DP2`），取已见最大编号并吸附其记录日期到最近上课日，再按上课星期顺推到目标日；自然周历 `startTime + weeks` 只作名义值。若名义值超过 `classroomNum` 上限且没有足够记录核实，返回 `progress.needsReview`，不要自动选参考或写入。
 3. **对应的题目**：优先从同课程班已有**班测**（或作业）里挑名称编号等于目标课次、且 `createTime` 早于目标日的那一份，取日期最近的；找不到编号证据时才回退旧的周历/日期法（且课次不得超过候选班总课次）。用 `GET /teacher/getClassTestList?testId=`（作业用 `/workTeacher/workAllTopic`）读题目。
-4. 参考的班级 / 班测名 / 为什么选它 会写进 `plan["reference"]`，要给老师看一眼确认。
+4. 参考的班级 / 班测名 / 为什么选它 会写进 `plan["reference"]`，要给老师看一眼确认。多个同课程候选时排序优先：名称明确同讲 > 与目标班同一时间段 > 距离目标日更近；`reference.sameTimeSlot` 与 `reference.candidatesConsidered` 记录候选比较理由。
 5. **找不到可信参考** → 明确报错，让老师用 `--questions` 或 `--ref-class-id/--ref-test-id` 指定，
    **不要**随手拿一个不相干的班凑数。
 
 ### 1.9 课次可信度与输出字段
 
 - `progress`：`lessonNo` 是最终采用值；`source=records` 表示按班测/作业记录校正，`calendar` 表示无记录时沿用周历且未超上限，`unresolved` 表示证据不足（`needsReview=true`、`lessonNo=null`），`completed` 表示按记录推算已超过总课次。另含 `nominalLessonNo`、`declaredTotal`、`observedMaxLessonNo`、`evidenceDate`、`anchorDate`。
+- 相对日期（`本周六` / `下周六` / 裸 `周六`）按周一为一周起点解析；`dateNotes` / `ambiguity` 会提示跨年或"下周六 vs 最近周六"的歧义，Agent 仍应先向老师确认。
+- 老师口述课次与推算不一致（`--lesson`）、或 `--keyword` 与 `--class-id` 班名不符时，`plan` 在 `warnings` 与结构化 `ambiguity`（`lesson_mismatch` / `class_name_mismatch`）中提示，不静默改课次。
 - 真实案例（2026-12-26）：26秋算法六期 9月5日开班、每周六，`classroomNum=[1..14]`；因节假日空档，自然周顺推是第17次，但晚班布置前已有记录到第13讲，下一周六实为第14讲。旧脚本因 17>14 把班级误判“已结束”；现在 `find-class` 输出 `lessonNo=14, source=records, nominalLessonNo=17` 并给校正 `warnings`，自动参考同课程午班同讲记录。
 - 记录驱动是启发式而非站点权威课程表：依赖教师历史命名可识别、`createTime` 离上课日不远（±7天）。证据不足时不猜，交老师核对。
 
@@ -216,6 +231,8 @@ python scripts/assign.py list --kind test --class-id <ID> --json
 
 ## 2. 坑与边界（必须遵守）
 
+- `find-class` 的 `suggestions`（同一天不同时间段/邻近日期/相近课程）只作提示，**不要自动替老师改日期或班级**；确认后再走 `plan`/`apply`。
+- `--kind both` 写入时两项独立，失败一项时保留已成功项并按 `results` / `createdId` 续跑，**不要整组重放提交**。
 - 写接口（`/teacher/addTest`、`/teacher/addClassTestList`、`/workTeacher/updateWork`、
   `/workTeacher/addTWorkTopic`）来自**前端 bundle 静态逆向，尚未真机实测写**；首次用先小范围（一个班）验证。
 - 任何写操作前必须先 `plan` 给用户确认，不能直接 `apply`。
@@ -231,17 +248,22 @@ python scripts/assign.py list --kind test --class-id <ID> --json
 
 ## 3. 命令速查
 
+> 平台：Windows 用 `python`；Linux/macOS 通常用 `python3`（下方示例的 `python` 按平台替换）。
+
 ```bash
 python scripts/asc_api.py login                    # 本机登录页（老师手动输入手机号+密码）
 python scripts/asc_api.py login --phone 138xxxxxxxx   # 纯终端：密码隐藏输入
 python scripts/asc_api.py whoami                   # 看 role/id
 
 python scripts/assign.py find-class --date 2026-12-27 --time 13:30
+python scripts/assign.py find-class --date 2027-01-02 --time 上午 --lesson 14 --keyword 算法
 python scripts/assign.py list --kind test --class-id 12851
 python scripts/assign.py plan  --kind test --class-id 12851 --date 2026-12-27
 python scripts/assign.py plan  --kind test --class-id 11856 --date 2026-12-26 --follow-ref-style   # 继承同讲参考项命名/描述/班测类型
+python scripts/assign.py plan  --kind both --class-id 11749 --date 2027-01-02 --time 08:30-11:30 --follow-ref-style --summary
 python scripts/assign.py plan  --kind work --class-id 12851 --date 2026-12-27 --questions A0647
 python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27 --questions A0647
+python scripts/assign.py apply --kind both --class-id 11749 --date 2027-01-02 --time 08:30-11:30 --follow-ref-style
 python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 --apply
 ```
 

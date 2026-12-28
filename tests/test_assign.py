@@ -18,7 +18,8 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import schedule as sch  # noqa: E402
-from fake_asc import FakeAscServer, FakeState, add_holiday_fixture  # noqa: E402
+from fake_asc import (FakeAscServer, FakeState, _class, add_algorithm_seven_fixture,
+                      add_holiday_fixture)  # noqa: E402
 
 
 class ScheduleUnitTest(unittest.TestCase):
@@ -41,6 +42,38 @@ class ScheduleUnitTest(unittest.TestCase):
                          date(2026, 12, 27))
         self.assertEqual(sch.parse_user_date("明天", today=date(2026, 12, 25)),
                          date(2026, 12, 26))
+
+    def test_natural_time_spec(self):
+        morning = sch.parse_time_spec("上午")
+        self.assertEqual(morning["segments"], [])
+        self.assertTrue(sch.time_matches([(510, 690)], morning))   # 08:30-11:30
+        self.assertFalse(sch.time_matches([(810, 990)], morning))  # 13:30-16:30
+        self.assertFalse(sch.time_matches([(1040, 1220)], morning))  # 17:20-20:20
+        afternoon = sch.parse_time_spec("午班")
+        self.assertTrue(sch.time_matches([(810, 990)], afternoon))
+        self.assertFalse(sch.time_matches([(1040, 1220)], afternoon))
+        evening = sch.parse_time_spec("晚班")
+        self.assertTrue(sch.time_matches([(1040, 1220)], evening))
+        self.assertFalse(sch.time_matches([(510, 690)], evening))
+        # 精确区间与口语词可以混用，且精确匹配优先保留
+        mixed = sch.parse_time_spec("08:30-11:30|晚上")
+        self.assertIn((510, 690), mixed["segments"])
+        self.assertTrue(mixed["start_windows"])
+
+    def test_relative_weekday_and_ambiguity_notes(self):
+        today = date(2026, 12, 28)  # 周一
+        self.assertEqual(sch.parse_user_date("本周六", today=today),
+                         date(2027, 1, 2))
+        self.assertEqual(sch.parse_user_date("下周六", today=today),
+                         date(2027, 1, 9))
+        self.assertEqual(sch.parse_user_date("周六", today=today),
+                         date(2027, 1, 2))
+        notes = sch.date_ambiguity_notes("下周六", date(2027, 1, 9), today=today)
+        self.assertTrue(any("最近即将到来的星期六是 2027-01-02" in n for n in notes))
+        self.assertTrue(any("跨年" in n for n in notes))
+        bare = sch.date_ambiguity_notes("周六", date(2027, 1, 2), today=today)
+        self.assertTrue(any("未说明本周/下周" in n for n in bare))
+        self.assertEqual(sch.date_ambiguity_notes("2027-01-02", date(2027, 1, 2)), [])
 
     def test_add_years_at(self):
         self.assertEqual(sch.add_years_at("2026-12-26 13:30:00", 2),
@@ -539,6 +572,166 @@ class HolidayProgressCliTest(CliBase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(out["created"]["id"], 7002)
         self.assertEqual(len(self.reqs("/teacher/addTest")), 2)
+
+
+class SuggestionAndBothTest(CliBase):
+    """口语条件找班、邻近日期建议、课堂练习+作业一次出方案/写入。"""
+
+    def prepare_state(self):
+        add_holiday_fixture(self.state)
+        add_algorithm_seven_fixture(self.state)
+
+    def test_find_class_natural_time_lesson_filter_and_completed(self):
+        rc, out = self.run_json("find-class", "--date", "2027-01-02",
+                                "--time", "上午", "--lesson", "14",
+                                "--keyword", "算法")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["count"], 1)
+        item = out["matches"][0]
+        self.assertEqual(item["id"], 1110)
+        self.assertEqual(item["lessonNo"], 14)
+        self.assertEqual(out["lessonFilter"], 14)
+        self.assertEqual(out["ambiguity"], [])
+
+        rc, out = self.run_json("find-class", "--date", "2027-01-09",
+                                "--keyword", "算法六", "--time", "下午")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["count"], 0)
+        self.assertIn(1102, [x["id"] for x in out["completed"]])
+        self.assertNotIn("secret", json.dumps(out, ensure_ascii=False))
+
+    def test_find_class_suggests_near_date_course(self):
+        rc, out = self.run_json("find-class", "--date", "2027-01-09",
+                                "--time", "上午", "--lesson", "14",
+                                "--keyword", "算法")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["count"], 0)
+        self.assertTrue(out["suggestions"])
+        hit = next(x for x in out["suggestions"] if x["id"] == 1110)
+        self.assertEqual(hit["suggestDate"], "2027-01-02")
+        self.assertEqual(hit["lessonNo"], 14)
+        self.assertIn("邻近日期", hit["reason"])
+
+    def test_plan_both_follow_reference_and_summary(self):
+        common = ("--kind", "both", "--class-id", "1110",
+                  "--date", "2027-01-02", "--time", "08:30-11:30",
+                  "--follow-ref-style")
+        rc, out = self.run_json("plan", *common)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["kind"], "both")
+        self.assertEqual(out["date"], "2027-01-02")
+        self.assertEqual([p["kind"] for p in out["plans"]], ["test", "work"])
+        test_plan, work_plan = out["plans"]
+        self.assertEqual(test_plan["name"], "14_期末")
+        self.assertEqual(work_plan["name"], "14_复习")
+        self.assertEqual(test_plan["describe"], "1")
+        self.assertEqual(test_plan["create"]["payload"]["testType"], "IOI")
+        self.assertEqual(test_plan["reference"]["classId"], 1111)
+        self.assertEqual(work_plan["reference"]["classId"], 1111)
+        self.assertTrue(test_plan["reference"]["candidatesConsidered"])
+        self.assertIn("sameTimeSlot", test_plan["reference"])
+        self.assertEqual([q["questionId"] for q in test_plan["questions"]], [201, 202])
+        self.assertEqual([q["questionId"] for q in work_plan["questions"]], [203, 204])
+        self.assertEqual((test_plan["visible"]["start"], test_plan["visible"]["end"]),
+                         ("2027-01-02 08:30:00", "2029-01-02 08:30:00"))
+        self.assertEqual((test_plan["answerVisible"]["start"],
+                          test_plan["answerVisible"]["end"]),
+                         ("2027-01-02 11:30:00", "2029-01-02 11:30:00"))
+        self.assertEqual((work_plan["visible"]["start"], work_plan["visible"]["end"]),
+                         ("2027-01-02 11:30:00", "2029-01-02 11:30:00"))
+        self.assertEqual((work_plan["answerVisible"]["start"],
+                          work_plan["answerVisible"]["end"]),
+                         ("2029-01-02 11:30:00", "2031-01-02 11:30:00"))
+        self.assertEqual(self.reqs("/teacher/addTest"), [])
+        self.assertEqual(self.reqs("/workTeacher/updateWork"), [])
+
+        rc, summary = self.run_json("plan", *common, "--summary")
+        self.assertEqual(rc, 0, summary)
+        self.assertEqual(summary["kind"], "both")
+        for p in summary["plans"]:
+            self.assertNotIn("create", p)
+            self.assertNotIn("add", p)
+            self.assertIn("questionCount", p)
+            self.assertTrue(p["questionList"])
+
+    def test_apply_both_flow_and_single_side_failure(self):
+        common = ("--kind", "both", "--class-id", "1110",
+                  "--date", "2027-01-02", "--time", "08:30-11:30",
+                  "--follow-ref-style")
+        rc, out = self.run_json("apply", *common)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out["kind"], "both")
+        self.assertEqual(out["results"]["test"]["created"]["id"], 7001)
+        self.assertEqual(out["results"]["work"]["created"]["id"], 8001)
+        self.assertTrue(out["results"]["test"]["readback"]["ok"])
+        self.assertTrue(out["results"]["work"]["readback"]["ok"])
+        self.assertEqual(len(self.reqs("/teacher/addTest")), 1)
+        self.assertEqual(len(self.reqs("/workTeacher/updateWork")), 1)
+
+        # 单边失败：班测成功，作业挂题失败；报告部分成功且不重复创建。
+        self.state.fail_add_topics_kind = "work"
+        rc, out = self.run_json("apply", *common, "--allow-duplicate")
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out["partial"])
+        self.assertEqual(out["failedKind"], "work")
+        self.assertEqual(out["stage"], "add_questions")
+        self.assertEqual(out["createdId"], 8002)
+        self.assertIn("test", out["results"])
+        self.assertNotIn("work", out["results"])
+        self.assertEqual(len(self.reqs("/workTeacher/updateWork")), 2)
+
+    def test_plan_conflict_guidance(self):
+        rc, out = self.run_json(
+            "plan", "--kind", "test", "--class-id", "1110",
+            "--date", "2027-01-02", "--questions", "A0001",
+            "--lesson", "13", "--keyword", "算法六")
+        self.assertEqual(rc, 0, out)
+        types = [a["type"] for a in out["ambiguity"]]
+        self.assertIn("lesson_mismatch", types)
+        self.assertIn("class_name_mismatch", types)
+        mismatch = next(a for a in out["ambiguity"] if a["type"] == "lesson_mismatch")
+        self.assertEqual((mismatch["expected"], mismatch["actual"]), (13, 14))
+        self.assertTrue(any("课次冲突" in w for w in out["warnings"]))
+        self.assertTrue(any("班名冲突提示" in w for w in out["warnings"]))
+
+    def test_reference_prefers_same_time_slot(self):
+        ref2 = _class(1112, "(26秋)CSP-S组算法七期(教学服务)",
+                      ["星期日"], "08:30-11:30", "2026-09-06")
+        ref2["classroomNum"] = list(range(1, 15))
+        self.state.classes.append(ref2)
+        self.state.tests[1112] = [{
+            "testid": 5903, "testName": "14_期末",
+            "createTime": "2026-12-13 08:00:00",
+            "endTime": "2028-01-01 08:00:00", "sum": 1, "crater": "测试老师",
+        }]
+        self.state.test_questions[5903] = [
+            {"score": 100, "topicId": "T0999", "topicName": "同时间段题",
+             "id": 205, "quesTypeId": 5},
+        ]
+        self.state.test_details[5903] = {
+            "id": 5903, "testName": "14_期末", "testClassroom": 1112,
+            "testType": "OI", "testDescribe": "2",
+        }
+        rc, out = self.run_json(
+            "plan", "--kind", "test", "--class-id", "1110",
+            "--date", "2027-01-02", "--time", "08:30-11:30")
+        self.assertEqual(rc, 0, out)
+        ref = out["reference"]
+        self.assertEqual(ref["classId"], 1112)
+        self.assertTrue(ref["sameTimeSlot"])
+        self.assertIn("同一时间段", ref["reason"])
+        self.assertGreaterEqual(len(ref["candidatesConsidered"]), 2)
+        self.assertEqual([q["questionId"] for q in out["questions"]], [205])
+
+    def test_plan_single_summary_json_omits_payloads(self):
+        rc, out = self.run_json(
+            "plan", "--kind", "test", "--class-id", "1110",
+            "--date", "2027-01-02", "--questions", "A0001", "--summary")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("create", out)
+        self.assertNotIn("add", out)
+        self.assertEqual(out["questionCount"], 1)
+        self.assertIn("A0001", out["questionList"][0])
 
 
 class AddQuestionsAndListTest(CliBase):
