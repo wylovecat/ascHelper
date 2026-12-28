@@ -343,8 +343,8 @@ python scripts/gen_data.py --phase check --code A0645 --out "/path/to/out/A0645"
 - 对拍一致（跳过暴力超时不算不一致）；质量门禁 `quality_gate.ok=true`。
 - 杀伤率目标 100%；未全杀（例如 80%）属于待补强，记录后不要宣称强数据。
 - 旧 `gen.cpp`/`std.cpp` 自动归档（默认 `~/.config/asc-helper/problem-data-legacy/<题号>/`），
-  不覆盖前先保留；外部权威真题（NOIP/CSP/NOI/IOI/USACO/GESP/蓝桥杯等）保留原始完整数据，
-  不做样例化替换；确认前不动 OJ/站点数据。
+  不覆盖前先保留；官方真题仅限 NOIP/CSP/NOI/IOI/USACO，保留原始完整数据、不做样例化替换；
+  GESP、蓝桥杯、海淀区以及其他来源均视为自制题，同样重新生成数据并按样例化保存（OJ 只留样例）。确认前不动 OJ/站点数据。
 
 ---
 
@@ -365,7 +365,7 @@ python scripts/gen_data.py --phase check --code A0645 --out "/path/to/out/A0645"
 - 不显示 token / 密码 / `ASC_AUTH_JSON` 原文。
 - 功能 3 使用「当前会话 agent 驱动」：先 `--phase prepare`，由当前模型写 `<out>/agent/` 源码，再 `--phase check` 本地验证；CLI 不调用外部 LLM，也不要为了跑 CLI 另外配置/切换模型。
 - 功能 3 只保留生成器源码（`gen.cpp`/`std.cpp`/`validator.cpp`/`brute.cpp`/`plan.json`），不要保存完整 `.in/.ans` 到同步盘；旧 `gen.cpp`/`std.cpp` 必须重新生成，不能直接沿用。
-- 外部权威真题保留原始完整测试数据（旧数据不确认前不动）；需要替换 OJ 数据时必须先完成生成器还原验证并由用户明确确认。
+- 官方真题仅限 NOIP/CSP/NOI/IOI/USACO，保留原始完整测试数据；GESP/蓝桥杯/海淀区及其他来源均属自制，需重新生成数据并按样例化保存。需要替换 OJ 数据时必须先完成生成器还原验证并由用户明确确认。
 
 ---
 
