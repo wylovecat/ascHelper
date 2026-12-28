@@ -11,7 +11,7 @@
 | 0 | 登录 / 首次登录 | 打开本机浏览器登录页，教师手动输入手机号和密码；保存凭据并继续原任务 |
 | 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 校正实际课次 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程同讲的题）；可继承历史命名风格、写前防同名重复；支持口语时间段/口语课次筛选、邻近日期候选提示、一次生成并写入「课堂练习+作业」（`--kind both`）和 `--summary` 精简输出 |
 | 2 | 增加复习题单（长假 / 学期末） | `--kind review`：额外创建一份家庭作业形式的复习题单；同课程已有复习题单则直接复用题目，否则从本班历史班测/作业中按讲次每讲抽 1~2 题（默认 2，`--per-lesson` 可调），优先抽课堂练习中的模板题，并记录每讲抽题来源与不足提醒 |
-| 3 | 生成有强度的题目测试数据 | `gen_data.py`：给定题面与样例，用本地 DataMaker 重新生成标程、测试点规划、错解、生成器/校验器/对拍解；跑主流程、对拍、杀伤率、质量门禁，通过后只保留生成器源码与 `rebuild.json`，不把完整 `.in/.ans` 写进同步盘；外部真题保留原始完整数据 |
+| 3 | 生成有强度的题目测试数据 | `gen_data.py`：当前会话模型按题面与样例生成标程、测试点规划、错解、生成器/校验器/对拍解；CLI 只做本地 DataMaker 准备、编译、主流程、对拍、杀伤率、质量门禁（不调用外部 LLM）；通过后只保留生成器源码与 `rebuild.json`，不把完整 `.in/.ans` 写进同步盘；外部真题保留原始完整数据 |
 
 后续功能按使用需要追加。
 
@@ -34,7 +34,7 @@ tests/
   test_login_ui.py                    # 本机浏览器登录页的回归
   test_gen_data.py                    # 功能 3 样例解析/CLI 离线回归
 references/
-  problem-data-generation.md          # 功能 3 流程、强数据验收口径、模型与坑
+  problem-data-generation.md          # 功能 3 流程、强数据验收口径、当前会话驱动与坑
 ```
 
 ## 快速开始
@@ -56,17 +56,15 @@ python scripts/assign.py plan --kind review --class-id 11749 --date 2027-01-02 -
 # 4) 老师确认后落库
 python scripts/assign.py apply --kind test --class-id 12851 --date 2026-12-27
 
-# 5) 功能 3：生成一套有强度的题目数据（会话内 agent 驱动，使用当前会话模型）
+# 5) 功能 3：生成一套有强度的题目数据（当前会话模型生成，CLI 只做本地准备/编译/验证）
 python scripts/gen_data.py --phase prepare --code A0645 \
   --statement /path/to/statement.md --samples /path/to/samples \
   --out /path/to/out/A0645 --time-limit 1000
 # 由当前会话模型写 out/A0645/agent/{std.cpp,plan.json,gen.cpp,validator.cpp,brute.cpp}
 python scripts/gen_data.py --phase check --code A0645 --out /path/to/out/A0645
-# 也可用 headless 自动流水线（CLI 调网关模型）：
-# python scripts/gen_data.py --code A0645 --statement ... --samples ... --out ... --time-limit 1000
 ```
 
-功能 3 依赖本地 DataMakerHelper（`DATAMAKER_HOME`，或同级 `../DataMakerHelper`，或用 `--dmh` 指定）。会话内 `--phase prepare/check` 由当前会话模型生成源码，不调用外部 LLM；headless 模式才走 `MAGPIE_GATEWAY_KEY`（或 `~/.dsh/.env`）与网关 `DMAKER_LLM_BASE_URL`，主模型 `auto/deepseek-v4.1-flash`、失败备选 `neartoken/deepseek-flash`。详细流程与验收口径见 `references/problem-data-generation.md`。
+功能 3 依赖本地 DataMakerHelper（`DATAMAKER_HOME`，或同级 `../DataMakerHelper`，或用 `--dmh` 指定）。`--phase prepare/check` 只做本地准备、编译和验证，源码由当前会话模型生成，**不调用外部 LLM**。详细流程与验收口径见 `references/problem-data-generation.md`。
 
 跨平台命令说明：Windows 本机若 `python3` 指向失效的 WindowsApps 别名，请改用 `python`；Linux/macOS 通常直接用 `python3`（没有 `python` 时把示例里的 `python` 换成 `python3`）。
 

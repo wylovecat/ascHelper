@@ -292,12 +292,11 @@ python scripts/assign.py apply --kind review --class-id <ID> --date 2027-01-02 \
 适用：为一道题生成/重建一套**有强度、可验证、可复现**的测试数据，或补强已有题目的数据。
 典型说法：“给 A0645 造一套有强度的数据”“重新生成这道题的数据和生成器”“旧 gen/std 太弱，重做一套”。
 
-### 3.1 两种执行模式
+### 3.1 执行模式：当前会话模型生成 + CLI 本地验证
 
-**优先：会话内 agent 驱动（使用当前会话模型，不额外调用 LLM API）**
-
-在对话中说“给某题造数据/重建数据”时，由当前会话的 agent（当前所用模型）亲自完成
-std/规划/错解/gen/validator/brute 的生成，再用 CLI 在本地跑编译与质量验证：
+本功能**不调用外部 LLM**：在对话中说“给某题造数据/重建数据”时，由当前会话的 agent
+（当前所用模型）亲自完成 std/规划/错解/gen/validator/brute 的生成，CLI 只在本地做
+准备、编译、验证和落盘。
 
 ```bash
 # ① 准备：建 DataMaker 工作区、导入题面样例（不调用外部模型）
@@ -314,31 +313,17 @@ python scripts/gen_data.py --phase check --code A0645 --out "/path/to/out/A0645"
 # 若返回失败，看输出/rebuild.json 诊断，在当前会话继续修复源码后重跑 ③
 ```
 
-- 会话内驱动时无需 `MAGPIE_GATEWAY_KEY`，模型 = 当前会话模型；CLI 只负责工作区、
+- 不需要 `MAGPIE_GATEWAY_KEY` / 外部网关；模型 = 当前会话模型；CLI 只负责工作区、
   编译、评测和落盘。
+- 依赖本地 `DataMakerHelper`：默认找环境变量 `DATAMAKER_HOME`，或与 ascHelper 同级的
+  `../DataMakerHelper`，也可 `--dmh` 指定。实际编译/验证使用它的虚拟环境 Python（`DATAMAKER_PYTHON` 可覆盖）。
 - `check` 成功后只把源码写入 `<out>/generator/`，并生成 `<out>/rebuild.json`；
   完整 `.in/.ans` 留在本地 DataMaker 工作区，不进同步盘。
-- 若 agent 希望验证标程/生成器试跑，可反复执行 `check`；`check` 只读 `<out>/agent/`
+- 若当前会话 agent 希望验证标程/生成器试跑，可反复执行 `check`；`check` 只读 `<out>/agent/`
   源码，不会修改 `generator/` 里已有的通过版本，除非本次验证通过后覆盖。
+- 不向爱思创/OJ 站点发写请求；只改本地 DataMaker 工作区和 `--out` 目录。
 
-**备选：headless 自动流水线（批量/无人值守）**
-
-```bash
-python scripts/gen_data.py --code A0645 \
-  --statement "/path/to/statement.md" --samples "/path/to/samples" \
-  --out "/path/to/out/A0645" --time-limit 1000
-# SPJ / 答案不唯一的题加 --special-judge；题面自带样例可省略 --samples
-```
-
-- LLM 配置：环境变量 `MAGPIE_GATEWAY_KEY`（或 `~/.dsh/.env` 里的同名项）+
-  `DMAKER_LLM_BASE_URL`（默认 `http://127.0.0.1:3425/v1`）。主模型
-  `auto/deepseek-v4.1-flash`（DeepSeek V4.1 Flash OCG），失败备选
-  `neartoken/deepseek-flash`；主模型失败冷却 180s，期间直接走备选。
-- 依赖本地 `DataMakerHelper`：默认找环境变量 `DATAMAKER_HOME`，或与 ascHelper 同级的
-  `../DataMakerHelper`，也可 `--dmh` 指定。实际流水线使用它的虚拟环境 Python（`DATAMAKER_PYTHON` 可覆盖）。
-- 两种模式都不向爱思创/OJ 站点发写请求；只改本地 DataMaker 工作区和 `--out` 目录。
-
-### 3.2 流程（两种模式同口径，按顺序）
+### 3.2 流程（按顺序）
 
 1. **读取题面与样例**：提取全部样例（`--samples` 目录优先，否则解析题面代码块）。
 2. **重新生成标程 `std.cpp`**：不沿用旧标程；用样例自检，输出不一致/编译失败/超时则带诊断修复（最多 3 轮）。
@@ -350,7 +335,7 @@ python scripts/gen_data.py --code A0645 \
 7. **保存可重建源码**：只写 `<out>/generator/{gen.cpp,std.cpp,validator.cpp,checker.cc,brute.cpp,plan.json}`
    和 `<out>/rebuild.json`；**完整 `.in/.ans` 不写入同步盘**，需要时按源码再生成。
 
-会话内驱动模式下，第 2–5 步由当前会话 agent 用当前模型完成，第 6–7 步由 `--phase check` 本地完成。
+第 2–5 步由当前会话 agent 用当前模型完成，第 6–7 步由 `--phase check` 本地完成。
 
 ### 3.3 验收口径（硬性）
 
@@ -378,7 +363,7 @@ python scripts/gen_data.py --code A0645 \
 - 全局限速：单请求 0.15s 节流已在 `AscClient` 里；翻页 `pageSize ≤ 50`。
 - 不要把班记录整条打印出来：里面有 `classroomPassword`、`classroomBulletin` 等，`assign.py` 只输出安全字段，自己拼消息时也别带。
 - 不显示 token / 密码 / `ASC_AUTH_JSON` 原文。
-- 功能 3 在会话中默认用「当前会话 agent 驱动」：先 `--phase prepare`，由当前模型写 `<out>/agent/` 源码，再 `--phase check` 本地验证；不要为了跑 CLI 另外配置/切换模型。批量/无人值守才用 headless 模式。
+- 功能 3 使用「当前会话 agent 驱动」：先 `--phase prepare`，由当前模型写 `<out>/agent/` 源码，再 `--phase check` 本地验证；CLI 不调用外部 LLM，也不要为了跑 CLI 另外配置/切换模型。
 - 功能 3 只保留生成器源码（`gen.cpp`/`std.cpp`/`validator.cpp`/`brute.cpp`/`plan.json`），不要保存完整 `.in/.ans` 到同步盘；旧 `gen.cpp`/`std.cpp` 必须重新生成，不能直接沿用。
 - 外部权威真题保留原始完整测试数据（旧数据不确认前不动）；需要替换 OJ 数据时必须先完成生成器还原验证并由用户明确确认。
 
@@ -409,8 +394,7 @@ python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 
 
 python scripts/gen_data.py --phase prepare --code A0645 --statement path/statement.md --samples path/samples --out out/A0645
 python scripts/gen_data.py --phase check   --code A0645 --out out/A0645          # 当前会话模型生成后本地验证
-python scripts/gen_data.py --code A0645 --statement path/statement.md --samples path/samples --out out/A0645 --time-limit 1000  # headless 自动流水线
-python scripts/gen_data.py --code A0645 --statement path/statement.md --out out/A0645 --special-judge
+python scripts/gen_data.py --phase prepare --code A0645 --statement path/statement.md --out out/A0645 --special-judge
 ```
 
 可选环境变量：`ASC_AUTH_JSON`、`ASC_AUTH_FILE`、`ASC_BASE_URL`（测试用）、`ASC_PHONE`/`ASC_PASSWORD`（不推荐）。

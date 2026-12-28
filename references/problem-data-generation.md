@@ -47,24 +47,18 @@
   `DataMakerHelper`（`backend.core.llm / prompts / compiler / workspace`）。
 - `DATAMAKER_HOME`：DataMakerHelper 仓库路径；未设置时默认找与 ascHelper 同级的
   `../DataMakerHelper`，也可用 `--dmh`。
-- `MAGPIE_GATEWAY_KEY`（或 `DMAKER_LLM_API_KEY`）：兼容 OpenAI 的网关 key；
-  也可放在 `~/.dsh/.env` 的 `MAGPIE_GATEWAY_KEY=...`。
-- `DMAKER_LLM_BASE_URL`：默认 `http://127.0.0.1:3425/v1`。
 - `DATAMAKER_PYTHON`：DataMakerHelper 虚拟环境 Python；未设置时优先用
   `<dmh>/.venv/bin/python` 或 Windows 的 `.venv/Scripts/python.exe`。
+- 不需要也不读取 `MAGPIE_GATEWAY_KEY` / `DMAKER_LLM_*`：源码由当前会话模型生成，
+  CLI 只做本地准备、编译、验证。
 
-## 4. 模型选择与稳定性
+## 4. 模型与执行方式
 
-- 主模型：`auto/deepseek-v4.1-flash`（Magpie 网关上名称为 DeepSeek V4.1 Flash OCG）。
-- 失败备选：`neartoken/deepseek-flash`。
-- 主模型失败后进入 180s 冷却，期间后续调用直接走备选；冷却结束恢复主模型。
-  每次调用前后记录实际使用模型（日志 `（model）`）。
-- DataMaker 的 `backend/core/llm.py` 统一带 `User-Agent: cli`，避免被上游按
-  `Python-urllib` 默认 UA 拦截。
+- 生成阶段使用**当前会话所用的模型**，不额外调用外部 LLM API。
+- CLI 不包含 headless 自动调模型的路径；`--phase prepare` 和 `--phase check`
+  都只做本地操作。
 
-## 5. 两种执行模式与命令
-
-### 5.1 当前会话 agent 驱动（对话中优先，使用当前会话模型）
+## 5. 命令
 
 由当前会话的 agent（当前所用模型）自己读题、写 `std.cpp / plan.json / gen.cpp /
 validator.cpp / brute.cpp`；CLI 只做本地工作区准备、编译、主流程/对拍/杀伤率和质量门禁，
@@ -93,16 +87,6 @@ python3 scripts/gen_data.py --phase check --code A0645 --out "/path/to/out/A0645
   通过后写 `<out>/generator/` 与 `<out>/rebuild.json`。
 - `--json`：最后输出结构化结果供 agent 解析；退出码 `0` 质量门禁通过，`1` 未通过。
 
-### 5.2 headless 自动流水线（批量/无人值守，可用 CLI 调用网关模型）
-
-```bash
-python3 scripts/gen_data.py \
-  --code A0645 --statement "/path/to/statement.md" --samples "/path/to/samples" \
-  --out "/path/to/out/A0645" --time-limit 1000
-```
-
-- 自动模式会通过网关按顺序调用 `auto/deepseek-v4.1-flash` → `neartoken/deepseek-flash`
-  （主模型失败冷却 180s），需要 `MAGPIE_GATEWAY_KEY` 与网关可达。
 - 题面里已有「样例输入/输出」代码块时可省略 `--samples`，脚本自动解析。
 - `--special-judge`：需要 checker 判分（答案不唯一）时使用。
 - 返回码：`0` 质量门禁通过；`1` 返回了结果但质量门禁未通过。
@@ -131,7 +115,7 @@ python3 scripts/gen_data.py \
 - 杀伤率 80% 的题（如 `A0500`、`A0648`）质量门禁可以过，但属于待补强；可后续
   用 DataMaker 强化测试点后再跑 `kill`，不要当作 100% 强数据直接宣称。
 - T 码（班测题）可能没有既有 DataMaker 工作区，流程会新建工作区，正常处理。
-- 批量跑时若模型超时/限流：依赖冷却 + 备选模型，不要手工改旧源码为「已生成」。
+- 批量处理时：逐题 `prepare` → 由当前会话模型写 `agent/` 源码 → `check`；失败看诊断在会话内改源码重跑，不要手工把旧源码标记为「已生成」。
 
 
 ## 8. 会话内 agent 驱动时的生成约定（摘要）

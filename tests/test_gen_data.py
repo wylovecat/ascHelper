@@ -78,8 +78,8 @@ class GenDataPureTest(unittest.TestCase):
             capture_output=True, text=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("--statement", proc.stdout)
-        self.assertIn("--model", proc.stdout)
         self.assertIn("--phase", proc.stdout)
+        self.assertNotIn("--model", proc.stdout)
 
 
 if __name__ == "__main__":
