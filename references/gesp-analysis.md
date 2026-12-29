@@ -173,7 +173,7 @@ D. 选项
 |---|---|---|
 | GET | `/gesp/student/getListLabelCode` | 取 `gesp_level/past_year/model_year` 标签表，**不硬编码 id** |
 | POST | `/gesp/teacher/examAdd` | 建考试；返回含 `id` |
-| POST | `/gesp/teacher/addExamQues` | 整体替换单选/判断 `{id, questionList}` |
+| POST | `/gesp/teacher/addExamQues` | 整体替换单选/判断 `{id, questionList}`（字段存站点富文本 HTML，见 §7.1） |
 | POST | `/gesp/teacher/addExamProgramItem` | 整体替换编程题挂载 `{id, questionTypeList}` |
 | GET | `/gesp/teacher/examInfo` | 考试详情：`questionList`、`totalScore` |
 | GET | `/gesp/teacher/listExamProgramItem` | 编程题唯一读回口（`displayId` 只在这里） |
@@ -183,6 +183,21 @@ D. 选项
 | POST | `/api/admin/test_case` | multipart 上传根级扁平 zip，返回 `{id, info}` |
 | POST | `/api/admin/problem` | 建编程题，返回 `id` |
 | GET | `/api/getProblemOjDto` | 按内部 id 回读题目 |
+| POST | `/api/admin/problem/update` | 改已发布编程题：create 形状 + `id`，保留 `test_case_id/test_case_score` |
+
+### 7.1 站点题目富文本 HTML 方言（参考 teacherHelper mdhtml.py）
+
+- 站点 GESP 单选/判断题的 `questionName`、`optionValue`、`questionAnswer` 存的是 **HTML**，
+  不能发裸 Markdown：公式会显示成 `$6\ 3$`，代码块会变普通文本。
+- 本 skill 已内置 `scripts/site_html.py` + `scripts/codehl.py`（移植 teacherHelper 口径）：
+  - 数学：`<span class="katex"><span class="katex-mathml"><math><semantics><mrow>…</mrow>
+    <annotation encoding="application/x-tex">TEX</annotation></semantics></math></span></span>`；
+  - 行内代码 `<code>`；代码块 `<pre class="code-block"><code class="hljs language-cpp">`
+    并预生成 `hljs-keyword/hljs-type/hljs-string/...` token span；
+  - 段落 `<p>`，软换行 `<br>`；围栏/行内代码中的 `$` 不被当公式。
+- 有 `markdown-it-py` + `latex2mathml` 时与 teacherHelper 完全一致；未安装时使用内置
+  fallback（Markdown 段落 + 轻量 LaTeX→MathML），仍能正常显示公式与代码。
+- 修复已有考试时直接取新 payload 调 `exam_ques_add(exam_id, qlist)` 整体替换并回读检查。
 
 口径与坑：
 - 站内题号是 `displayId`（如 `A9086`），建题 `questionId`/`questionTitle` 用
@@ -193,6 +208,15 @@ D. 选项
   titlePrompt / hint / samples / time_limit / memory_limit / test_case_id /
   test_case_score / knowledge / subject / origin / difficulty / ...`；样例抽不出时
   在动站点前拦下，不造假样例；默认 `isShowQuestion=隐藏`。
+- **题面五块口径（对齐 teacherHelper code_problem）**：
+  - `description` 去掉 `# 题名` 与 `## 题目描述` 标题，`input_description`/`output_description`
+    按 `## 输入格式/输出格式` 切分；
+  - `titlePrompt` 必须抽取「提示/说明/数据范围」段（数据范围不能丢），`hint` 只放题目背景；
+  - 提交题面里的行内公式规范为 `\leq / \geq / \ldots` 等站点稳定写法，避免 `\le` 等差异；
+  - 修改已发布编程题用 `gesp.py update-problem --qid A3061 --statement fixed.md [--apply]`
+  （默认只读 plan），底层调 `POST /api/admin/problem/update`，载荷是 **create 形状 + `id`**，
+  并原样带回 `test_case_id/test_case_score/知识点/课程/来源/难度/状态` 后回读核对。
+  `upload-problem` / `update-problem` 都会先跑题面自检（重复标题、数据范围缺失、公式 \le/\ge/\dots 等）。
 - 编程题引用先干跑查齐（`_find_tiku` 按 displayId 精确），查不到不建考试（零残留）；
   上传失败保留 receipt 中已完成的 `test_case_id/exam_id` 供续跑，**不自动删除考试**。
 - `upload-problem` / `upload-paper` 默认只读 `plan`；只有用户明确确认才加 `--apply`；

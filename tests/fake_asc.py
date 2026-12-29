@@ -381,6 +381,14 @@ def make_handler(state: FakeState):
                                                "title": b.get("title")}
                 return self._send({"code": 200, "msg": "success",
                                    "data": state.created_problems[pid]})
+            if path == "/api/admin/problem/update":
+                b = body or {}
+                pid = int(b.get("id") or 0)
+                if not pid or pid not in state.created_problems:
+                    return self._send({"code": 0, "msg": "题目不存在", "data": None})
+                state.created_problems[pid] = {**state.created_problems[pid], **b, "id": pid}
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.created_problems[pid]})
             if path == "/api/getProblemOjDto":
                 pid = int(query.get("problemId") or 0)
                 return self._send({"code": 200, "msg": "success",

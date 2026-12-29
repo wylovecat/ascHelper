@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
   "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习/家庭作业；功能 2：增加复习题单；功能 3：用 DataMaker 生成有强度的题目测试数据；功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF，用 PaddleOCR-VL 解析，整理为 GESP 标准卷面 Markdown，生成逐题解析与参考程序验证，为编程题制作 DataMaker 测试数据并打包成站内上传格式，生成 Typst 解析文档并导出 PDF，检查/上传缺失编程题并上传整套 GESP 试卷（默认只读预览，用户确认后写入）。",
-  "version": "0.9.0",
+  "version": "0.9.3",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -52,7 +52,9 @@
       "scripts/schedule.py",
       "scripts/assign.py",
       "scripts/gen_data.py",
-      "scripts/gesp.py"
+      "scripts/gesp.py",
+      "scripts/site_html.py",
+      "scripts/codehl.py"
     ]
   },
   "requires": {
@@ -64,6 +66,31 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.9.3",
+      "notes": [
+        "新增 gesp.py update-problem（默认只读 plan，--apply 用 /api/admin/problem/update 更新已发布题面并回读核对），保留 test_case_id/知识点等属性",
+        "upload-problem/update-problem 增加题面自检：重复标题、输入输出/数据范围未切分、旧公式写法、缺失样例；doctor 检查 markdown_it/latex2mathml 可选增强依赖",
+        "已用 update-problem 修复 A3061/A3062 题面（数据范围进入 titlePrompt、标题去重、公式规范），离线回归新增更新题面用例共 17 项"
+      ]
+    },
+    {
+      "version": "0.9.2",
+      "notes": [
+        "修复上传编程题题面：program_statement_md 不再带 H1 标题，_split_statement 对齐 teacherHelper（题目描述去重、输入输出切分、titlePrompt 抽取数据范围/提示/说明）",
+        "题面数学公式规范化（\\le/\\ge/\\dots → \\leq/\\geq/\\ldots 等）并补充 update_problem 封装",
+        "已修复站点 A3061/A3062（id 6434/6435）题面：去掉重复标题、补回 titlePrompt 数据范围并回读验证，测试数据 id 与试卷关联保持不变",
+        "离线回归补充题面切分/数据范围/公式规范化断言（16 项）"
+      ]
+    },
+    {
+      "version": "0.9.1",
+      "notes": [
+        "修复上传 GESP 试卷后客观题代码块/公式格式：新增 scripts/site_html.py + scripts/codehl.py，按 teacherHelper mdhtml.py 方言生成 katex-mathml 公式与 hljs 预着色 code-block HTML（无依赖时内置 fallback）",
+        "修复并回写 2026.12 八级真题 exam 362 的 25 道客观题 HTML（回读验证公式与代码块已为站点富文本方言）",
+        "补充 references/gesp-analysis.md §7.1 站点 HTML 方言与修复流程，离线回归新增 site_html 格式断言（16 项）"
+      ]
+    },
     {
       "version": "0.9.0",
       "notes": [

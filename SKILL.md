@@ -474,8 +474,20 @@ python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year
 python scripts/gesp.py upload-paper ... --apply                                             # 用户确认后
 ```
 
+- 编程题题面入库前确认：description 不带 `# 题名/## 题目描述`；输入输出分字段；**数据范围必须抽出到
+  `titlePrompt`**；行内公式规范为 `\leq/\geq/\ldots`。`upload-problem` / `update-problem` 的 plan
+  会先跑题面自检（标题重复/数据范围缺失/旧公式写法）。修改已发布题用：
+  ```bash
+  python scripts/gesp.py update-problem --qid A3061 --statement fixed.md          # 只读 plan
+  python scripts/gesp.py update-problem --qid A3061 --statement fixed.md --apply  # 回读核对
+  ```
+  底层是 `/api/admin/problem/update` 的 create 形状 + id 载荷，保留 test_case_id 等属性。
 - `site-check` 按题号/题名精确查题库；缺失的编程题：**先让用户指定题号 `--qid`** 再
   `upload-problem`（自动从题面抽样例，样例缺失当场拦下，不造假样例；默认建题状态隐藏）。
+- GESP 单选/判断题的 `questionName / optionValue / questionAnswer` 必须发站点富文本 HTML
+  （公式 katex-mathml、代码 `<pre class="code-block"><code class="hljs language-cpp">`），
+  `scripts/site_html.py` 已按 teacherHelper `mdhtml.py` 口径生成；直接发 Markdown 会显示裸 `$...$`
+  和未着色代码。发布后若发现格式不对，重新拼 payload 调 `exam_ques_add` 整体替换并回读。
 - `upload-paper` 先干跑查齐两道编程题（查不到不建考试，零残留）、同名预检；创建考试时
   标签 id 从 `/gesp/student/getListLabelCode` 实时查（不硬编码）；提交单选/判断、挂编程题
   后必须读回 `examInfo.questionList` 数量、`listExamProgramItem` 的 displayId 与总分核对。

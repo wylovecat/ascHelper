@@ -492,6 +492,10 @@ class AscClient:
     def create_problem(self, payload: dict):
         return self._post("/api/admin/problem", payload)
 
+    def update_problem(self, payload: dict):
+        """改 OJ 编程题：载荷须为 create 形状 + id（不能直接发 getProblemOjDto 回显）。"""
+        return self._post("/api/admin/problem/update", payload)
+
     def get_problem_oj_dto(self, problem_id: int) -> dict:
         return self._get("/api/getProblemOjDto", {"problemId": problem_id}) or {}
 

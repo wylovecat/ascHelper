@@ -834,7 +834,27 @@ def normalize_paper(raw: str) -> str:
             out.append(SECTION_JUDGE); continue
         if re.search(r"编程题", st) and re.match(r"^#{1,3}\s", st) \
                 and not re.match(r"^####", st):
-            out.append(SECTION_CODE); continue
+            # `### 3.1 编程题 1` 是编程题单题标题，不是题节标题
+            m_prob = re.match(r"^#{1,3}\s+([123]\.\d+)\s+编程题\s*(\d+).*$", st)
+            if m_prob:
+                out.append(f"#### {m_prob.group(1)} 编程题 {m_prob.group(2)}")
+                continue
+            if not re.match(r"^#{1,3}\s+3\.\d+", st):
+                out.append(SECTION_CODE); continue
+        # 编程题内部小节标题层级修正（OCR 常见 #### 3.1.1 → ##### 3.1.1）
+        m_sub = re.match(r"^####\s+(\d+\.\d+(?:\.\d+)+)\s+(.+)$", st)
+        if m_sub:
+            out.append(f"##### {m_sub.group(1)} {m_sub.group(2)}")
+            continue
+        m_samp = re.match(r"^(\d+\.\d+\.\d+(?:\.\d+)?)\s+(输入样例|输出样例)\s*(.*)$", st)
+        if m_samp:
+            out.append(f"###### {m_samp.group(1)} {m_samp.group(2)}{(' ' + m_samp.group(3).strip()) if m_samp.group(3).strip() else ''}")
+            continue
+        # 元数据项目符号归一：`• 试题名称：xxx` → `- **试题名称**：xxx`
+        m_meta = re.match(r"^[•·]\s*(爱思创OJ题号|试题名称|时间限制|内存限制)\s*[:：]\s*(.*)$", s)
+        if m_meta:
+            out.append(f"- **{m_meta.group(1)}**：{m_meta.group(2).strip()}")
+            continue
         s = re.sub(r"^\*\*第\s*(\d+)\s*题\s*\*\*", r"**第 \1 题**", s)
         s = re.sub(r"^第\s*(\d+)\s*题\s*", r"**第 \1 题** ", s)
         s = re.sub(r"^[☐□▪•·√]\s*([A-D])\s*[.．、]\s*", r"\1. ", s)
@@ -1068,8 +1088,8 @@ def latex_to_typst(expr: str) -> str:
         (r"\\min", " min "), (r"\\max", " max "), (r"\\dots|\\ldots", " dots "),
         (r"\\cdots", " dots.c "), (r"\\quad|\\qquad|\\,|\\;|\\!", " "),
         (r"\\bmod", " mod "), (r"\\pmod", " mod "),
-        (r"\\mid", " mid "), (r"\\lfloor", " floor "), (r"\\rfloor", " floor "),
-        (r"\\|", " | "),
+        (r"\\mid", " mid "), (r"\\lfloor", " ⌊ "), (r"\\rfloor", " ⌋ "),
+        (r"\\oplus", " ⊕ "), (r"\\otimes", " ⊗ "),
         (r"\\%", "%"), (r"\\\{", "{"), (r"\\\}", "}"),
     ]
     for pat, rep in repl:
@@ -1080,11 +1100,26 @@ def latex_to_typst(expr: str) -> str:
         if s2 == s:
             break
         s = s2
+    for _ in range(3):
+        s2 = re.sub(r"\\d?binom\{([^{}]*)\}\{([^{}]*)\}", r"C_(\1)^(\2)", s)
+        s2 = re.sub(r"\\d?binom\s*([0-9A-Za-z])\s*([0-9A-Za-z])", r"C_(\1)^(\2)", s2)
+        if s2 == s:
+            break
+        s = s2
     s = re.sub(r"\\sqrt\{([^{}]*)\}", r"sqrt(\1)", s)
     s = re.sub(r"\\text\{([^{}]*)\}", r"\"\1\"", s)
     s = re.sub(r"\^\{([^{}]*)\}", r"^(\1)", s)
     s = re.sub(r"_\{([^{}]*)\}", r"_(\1)", s)
     s = s.replace("\\", "")
+    typst_words = {
+        "lt", "eq", "gt", "ne", "le", "ge", "mod", "times", "dot", "div",
+        "arrow", "r", "l", "in", "not", "subset", "infinity", "sum", "product",
+        "log", "sin", "cos", "min", "max", "dots", "c", "sqrt", "floor", "ceil",
+        "binom", "alpha", "beta", "gamma", "pi", "theta", "lambda", "and", "or",
+    }
+    s = re.sub(r"\b([A-Za-z]{2,})\b",
+               lambda m: m.group(1) if m.group(1) in typst_words
+               else '"' + m.group(1) + '"', s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
@@ -1326,23 +1361,36 @@ def cmd_typst(args) -> int:
 
 # ================================================================ 5. 编程题数据 / 打包 / 上传
 
+def _canonical_math(text: str) -> str:
+    """把题面行内公式规范成站点稳定渲染的 LaTeX 写法（与 teacherHelper 存量题一致）。"""
+    def fix(m):
+        e = m.group(1)
+        e = re.sub(r"\\le(?![A-Za-z])", r"\\leq", e)
+        e = re.sub(r"\\ge(?![A-Za-z])", r"\\geq", e)
+        e = e.replace("\\dots", "\\ldots").replace("\\cdots", "\\cdots")
+        e = re.sub(r"\\bmod", r" \\bmod ", e)
+        e = re.sub(r"\\(?:leq|geq|times|div|ldots|cdots|le|ge)", lambda x: " " + x.group(0) + " ", e)
+        e = re.sub(r"\s+", " ", e).strip()
+        e = re.sub(r"\s+([,;:])", r"\1", e)
+        return "$" + e + "$"
+    return re.sub(r"\$([^$\n]+)\$", fix, text)
+
+
 def program_statement_md(prog: dict) -> str:
-    """把卷面编程题节整理成 DataMaker 可读的题面 md（保留样例与数据范围）。"""
-    name = prog.get("meta", {}).get("试题名称") or prog.get("title_heading") or ""
-    parts = [f"# {name}", ""]
+    """把卷面编程题节整理成站点/DataMaker 题面 md（不带 H1 标题，保留样例与数据范围）。"""
+    parts: list[str] = []
     keep = ("题目描述", "输入格式", "输出格式", "样例", "数据范围")
     for sub in prog.get("subsections") or []:
         if not any(k in sub["name"] for k in keep):
             continue
         raw = "\n".join(sub["lines"][1:]).strip()
-        if sub["name"].startswith("样例") or "样例" in sub["name"]:
-            # 将 ###### 输入样例 等子标题转为 #### 标题
+        if "样例" in sub["name"]:
             raw2 = re.sub(r"^######\s+\d+(?:\.\d+)*\s+", "### ", raw, flags=re.M)
             if raw2:
                 parts.extend([f"## {sub['name']}", "", raw2.strip(), ""])
         else:
             parts.extend([f"## {sub['name']}", "", raw.strip(), ""])
-    return "\n".join(parts).strip() + "\n"
+    return _canonical_math("\n".join(parts).strip() + "\n")
 
 
 def package_data_zip(src_dir: Path, out_zip: Path) -> dict:
@@ -1588,38 +1636,73 @@ def _extract_samples(md: str) -> list[dict]:
     return samples
 
 
-def _split_statement(md: str) -> tuple[str, str, str, str]:
+_AFTER_OUT_HEAD = re.compile(
+    r"^(#{1,6})\s*【?\s*(输入输出样例|输入样例|输出样例|样例|说明|提示|数据范围)", re.M)
+_HINT_HEAD = re.compile(
+    r"^(#{2,6})\s*【?\s*(说明/提示|说明与|说明|提示|数据范围)", re.M)
+_BG_HEAD = re.compile(r"^(#{2,6})\s*【?\s*(题目背景|背景)\s*】?", re.M)
+_HEADING_ANY = re.compile(r"^#{1,6}\s", re.M)
+
+
+def _extract_sections(md: str, head_re) -> str:
     text = md or ""
+    parts: list[str] = []
+    for m in head_re.finditer(text):
+        nxt = _HEADING_ANY.search(text, m.end())
+        end = nxt.start() if nxt else len(text)
+        seg = text[m.start():end].strip()
+        if seg:
+            parts.append(seg)
+    return "\n\n".join(parts)
+
+
+def _extract_hint(md: str) -> str:
+    prompt = _extract_sections(md, _HINT_HEAD)
+    return re.sub(r"^#{2,6}\s*【?\s*(?:说明/提示|说明与|说明|提示)\s*】?\s*\n",
+                  "", prompt).lstrip("\n")
+
+
+def _strip_desc_heading(desc: str) -> str:
+    # 去掉 DataMaker/题面可能带的 H1 标题行，以及字段同名 `## 题目描述`
+    desc = re.sub(r"^\s*#\s+[^\n]*\n+", "", desc, count=1)
+    return re.sub(r"^#{1,6}\s*【?\s*(?:题目)?描述\s*】?\s*\n?", "",
+                  desc, count=1).lstrip("\n")
+
+
+def _split_statement(md: str) -> tuple[str, str, str, str]:
+    """对齐 teacherHelper `code_problem.split_statement`：切描述/输入/输出/提示。"""
+    text = (md or "").strip()
     m_in = re.search(r"^#{2,3}\s*【?\s*输入(格式|说明)\s*】?", text, re.M)
     m_out = re.search(r"^#{2,3}\s*【?\s*输出(格式|说明)\s*】?", text, re.M)
     if not m_in or not m_out or m_out.start() <= m_in.start():
-        return re.sub(r"^#{1,6}\s*【?\s*(?:题目)?描述\s*】?\s*\n?", "", text.strip()), "", "", ""
-    desc = re.sub(r"^#{1,6}\s*【?\s*(?:题目)?描述\s*】?\s*\n?",
-                  "", text[:m_in.start()].strip())
+        return _strip_desc_heading(text), "", "", _extract_hint(text)
+    desc_raw = text[:m_in.start()]
+    for head_re in (_BG_HEAD, _HINT_HEAD):
+        while True:
+            m_pre = head_re.search(desc_raw)
+            if not m_pre:
+                break
+            nxt = _HEADING_ANY.search(desc_raw, m_pre.end())
+            seg_end = nxt.start() if nxt else len(desc_raw)
+            desc_raw = desc_raw[:m_pre.start()] + desc_raw[seg_end:]
+    desc = _strip_desc_heading(desc_raw.strip())
     inp = text[m_in.end():m_out.start()].strip()
     rest = text[m_out.end():]
-    lvl = len(re.match(r"#+", text[m_out.start():]).group(0))
+    level = len(re.match(r"#+", text[m_out.start():]).group(0))
     cut = len(rest)
-    for m in re.finditer(r"^#{1,6}\s*【?\s*(输入输出样例|输入样例|输出样例|样例|说明|提示|数据范围)", rest, re.M):
-        cut = min(cut, m.start()); break
-    m_lv = re.search(r"^#{1,%d}\s" % lvl, rest, re.M)
+    m_kw = _AFTER_OUT_HEAD.search(rest)
+    if m_kw:
+        cut = m_kw.start()
+    m_lv = re.search(r"^#{1,%d}\s" % level, rest, re.M)
     if m_lv:
         cut = min(cut, m_lv.start())
-    return desc, inp, rest[:cut].strip(), ""
+    return desc, inp, rest[:cut].strip(), _extract_hint(text)
 
 
 def _md_to_site_html(md: str) -> str:
-    """轻量 Markdown→站点富文本 HTML（katex/mavon 兼容基础形态）。"""
-    text = html.escape(md or "")
-    def fence(m):
-        lang = m.group(1) or ""
-        code = m.group(2)
-        return f'<pre><code class="language-{html.escape(lang)}">{code}</code></pre>'
-    text = re.sub(r"```([A-Za-z0-9+#-]*)\n(.*?)\n```", fence, text, flags=re.S)
-    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
-    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
-    text = text.replace("\n", "<br>")
-    return text
+    """Markdown → 爱思创站点富文本 HTML（katex-mathml + hljs 代码块）。"""
+    from site_html import md_to_site_html
+    return md_to_site_html(md)
 
 
 def _label_id_by_name(items, name: str, keys: tuple):
@@ -1758,6 +1841,126 @@ def _load_receipt(path: Path) -> dict:
     return {}
 
 
+def _statement_quality_issues(stmt: str) -> list[str]:
+    """题面入口自检：标题重复、输入输出/数据范围切分、公式写法、样例。"""
+    issues: list[str] = []
+    desc, inp, outp, prompt = _split_statement(stmt)
+    if desc.lstrip().startswith("#"):
+        issues.append("description 仍以 # 标题开头（应去掉 # 题名 / ## 题目描述）")
+    if not prompt:
+        issues.append("未抽取到提示/说明/数据范围（titlePrompt 将为空）")
+    if not inp or not outp:
+        issues.append("未完整切出输入格式/输出格式")
+    if not _extract_samples(stmt):
+        issues.append("题面没有成对样例（站点建题 samples 必填）")
+    legacy = []
+    for pat, name in ((r"\\le(?![A-Za-z])", "\\le"), (r"\\ge(?![A-Za-z])", "\\ge"),
+                      (r"\\dots", "\\dots")):
+        if re.search(pat, stmt):
+            legacy.append(name)
+    if legacy:
+        issues.append("公式可规范为站点稳定写法：" + "、".join(legacy))
+    return issues
+
+
+def _build_problem_update_payload(dto: dict, *, qid: str, title: str,
+                                  statement: str) -> dict:
+    """按 teacherHelper 口径拼 update 载荷：create 形状 + id，保留原测试数据与属性。"""
+    knowledge = [int(x) for x in (dto.get("knowledge") or [])]
+    subjects = [int(x) for x in (dto.get("subject") or [])]
+    body = _build_problem_payload(
+        qid=qid, title=title, statement=statement, labels={},
+        creater=dto.get("creater") or "爱思创",
+        test_case_id=dto.get("test_case_id"),
+        test_case_info=dto.get("test_case_score"),
+        time_limit=dto.get("time_limit") or 1000,
+        memory_limit=dto.get("memory_limit") or 512,
+        samples=_extract_samples(statement), knowledge=knowledge,
+        subject=(subjects[0] if subjects else None))
+    body["id"] = dto.get("id")
+    body["_id"] = qid
+    body["title"] = title
+    for key in ("origin", "source", "difficultyDenchmarking", "difficultyRating",
+                "isShowQuestion", "isShowScore"):
+        if dto.get(key) not in (None, ""):
+            body[key] = dto.get(key)
+    body["knowledge"] = knowledge
+    body["subject"] = subjects
+    return body
+
+
+def cmd_update_problem(args) -> int:
+    """更新已发布编程题题面（默认只读 plan；--apply 才写站点并回读核对）。"""
+    from asc_api import AscError
+    statement = _read(Path(args.statement).expanduser())
+    client = _client(args)
+    qid = args.qid
+    pid = args.problem_id
+    dto = {}
+    if pid:
+        dto = client.get_problem_oj_dto(pid)
+    if not dto:
+        rec = _find_tiku(client, qid, "")
+        if not rec:
+            _json_out({"ok": False, "stage": "lookup",
+                       "error": f"站点题库找不到题号 {qid}"})
+            return 1
+        pid = int(rec.get("id"))
+        dto = client.get_problem_oj_dto(pid)
+    if not dto:
+        _json_out({"ok": False, "stage": "lookup",
+                   "error": f"读取题目详情失败 id={pid}"})
+        return 1
+    qid = str(dto.get("_id") or dto.get("displayId") or qid)
+    title = args.title or str(dto.get("title") or "")
+    desc, inp, outp, prompt = _split_statement(statement)
+    warnings = _statement_quality_issues(statement)
+    plan = {
+        "ok": not any("没有成对样例" in w for w in warnings),
+        "mode": "apply" if args.apply else "plan",
+        "qid": qid, "problem_id": pid, "title": title,
+        "description_preview": desc[:160],
+        "titlePrompt_preview": prompt[:240],
+        "samples": len(_extract_samples(statement)),
+        "test_case_id": dto.get("test_case_id"),
+        "warnings": warnings,
+    }
+    if not args.apply:
+        _json_out(plan)
+        return 0 if plan["ok"] else 1
+    body = _build_problem_update_payload(dto, qid=qid, title=title,
+                                         statement=statement)
+    try:
+        client.update_problem(body)
+    except AscError as e:
+        _json_out({"ok": False, "stage": "update_problem", "error": str(e),
+                   "hint": "update 需要管理员权限；请确认账号角色或重新登录"})
+        return 1
+    d2 = client.get_problem_oj_dto(pid) or {}
+    errors = []
+    if str(d2.get("title") or "") != title:
+        errors.append("title 回读不一致")
+    if d2.get("description") != desc:
+        errors.append("description 回读不一致")
+    if d2.get("input_description") != inp:
+        errors.append("input_description 回读不一致")
+    if d2.get("output_description") != outp:
+        errors.append("output_description 回读不一致")
+    if (d2.get("titlePrompt") or "") != prompt:
+        errors.append("titlePrompt 回读不一致")
+    if str(d2.get("test_case_id") or "") != str(dto.get("test_case_id") or ""):
+        errors.append("test_case_id 被改变")
+    verified = not errors and not any("没有成对样例" in w for w in warnings)
+    receipt = {**plan, "ok": verified, "verified": verified, "errors": errors,
+               "stage": "verified" if verified else "unverified",
+               "readback": {"titlePrompt_has_data": "数据范围" in (d2.get("titlePrompt") or ""),
+                             "samples": len(d2.get("samples") or [])}}
+    if getattr(args, "out", None):
+        _write(_receipt_path(args), json.dumps(receipt, ensure_ascii=False, indent=2))
+    _json_out(receipt)
+    return 0 if verified else 1
+
+
 def cmd_upload_problem(args) -> int:
     stmt_p = Path(args.statement).expanduser()
     statement = _read(stmt_p)
@@ -1788,7 +1991,7 @@ def cmd_upload_problem(args) -> int:
     if conflict:
         _json_out({"ok": False, "stage": "duplicate_check", "detail": conflict})
         return 1
-    warnings = []
+    warnings = _statement_quality_issues(statement)
     role = str(getattr(client, "role", "") or "").lower()
     if role and role not in ("admin", "administrator", "superadmin"):
         warnings.append(
@@ -2111,6 +2314,14 @@ def doctor_checks() -> dict:
         str(dmh) if dmh_ok else f"未找到 DataMakerHelper（当前：{dmh or '未配置'}）",
         "克隆 DataMakerHelper 后运行 setup --dmh <路径>，或设置 DATAMAKER_HOME",
         "critical")
+    # 站点富文本转换可选增强依赖（无依赖时有内置 fallback）
+    import importlib.util
+    has_md = bool(importlib.util.find_spec("markdown_it"))
+    has_l2m = bool(importlib.util.find_spec("latex2mathml"))
+    add("site_html_deps", has_md and has_l2m,
+        f"markdown_it={'有' if has_md else '无'}, latex2mathml={'有' if has_l2m else '无'}"
+        "（缺失时使用内置 fallback，仍可发布）",
+        "可选安装：pip install markdown-it-py latex2mathml", "warn")
     # 中文字体（有 fc-list 才检查，缺字体只警告）
     if shutil.which("fc-list"):
         try:
@@ -2307,6 +2518,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--receipt", default=None)
     p.add_argument("--base-url", default=None)
     p.set_defaults(func=cmd_upload_problem)
+
+    p = sub.add_parser("update-problem", help="更新已发布编程题题面（默认只读 plan，--apply 写入）")
+    p.add_argument("--qid", required=True, help="爱思创 OJ 题号，如 A3061")
+    p.add_argument("--problem-id", type=int, default=None, help="内部 id（可省略，按题号查）")
+    p.add_argument("--statement", required=True, help="修正后的题面 md 文件")
+    p.add_argument("--title", default=None, help="不传则保留站点原题名")
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--out", default=".")
+    p.add_argument("--receipt", default=None)
+    p.add_argument("--base-url", default=None)
+    p.set_defaults(func=cmd_update_problem)
 
     p = sub.add_parser("upload-paper", help="上传整套 GESP 试卷（默认只读 plan，--apply 写入）")
     p.add_argument("--paper", required=True)

@@ -86,6 +86,7 @@ python scripts/gesp.py data-prepare --paper work/26.09/paper.md --problem 1 --co
 # 当前会话模型写 work/26.09/T1/agent/{std.cpp,plan.json,gen.cpp,validator.cpp,brute.cpp}，再：
 python scripts/gesp.py data-check --code A9086 --out work/26.09/T1 --package
 python scripts/gesp.py site-check --paper work/26.09/paper.md
+python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/statement.md          # 修正已发布题面（plan；确认后 --apply）
 python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数" --out work/26.09/T1   # plan
 python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9 --ref "T1=A9086,T2=A9087" --out work/26.09   # plan；确认后加 --apply
 ```

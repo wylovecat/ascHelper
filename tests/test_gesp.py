@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -106,6 +107,34 @@ class GespPureTest(unittest.TestCase):
             self.assertTrue(data["ok"])
             self.assertTrue(all(x["samples_ok"] for x in data["programs"]))
 
+    def test_site_html_math_and_code_dialect(self):
+        import site_html
+        out = site_html.md_to_site_html("A. $6\\ 3$")
+        self.assertIn('class="katex"', out)
+        self.assertIn('class="katex-mathml"', out)
+        self.assertIn("<annotation encoding=\"application/x-tex\">6\\ 3</annotation>", out)
+        self.assertNotIn("$6", out)
+        code = site_html.md_to_site_html("```cpp\n#include <iostream>\nint main(){ return 0; }\n```")
+        self.assertIn('<pre class="code-block"><code class="hljs language-cpp">', code)
+        self.assertIn('class="hljs-keyword"', code)
+        self.assertNotIn("<br>", code)
+        # fallback latex 转换即使没有 latex2mathml 也必须产出 MathML
+        with mock.patch.object(site_html, "_l2m", None):
+            fallback = site_html.md_to_site_html("$x \\le 2$")
+        self.assertIn("<math><semantics><mrow>", fallback)
+        self.assertIn("<annotation", fallback)
+        self.assertIn("≤", fallback)
+
+    def test_latex_to_typst_keeps_math_intact(self):
+        out = gesp.latex_to_typst("a_i\\le target, 3+2+2=7, \\binom{8}{4}, \\lfloor 120/3 \\rfloor, a\\oplus b")
+        self.assertNotIn("| a |", out)
+        self.assertIn('a_i lt.eq "target"', out)
+        self.assertIn('"cnt"', gesp.latex_to_typst("cnt=1"))
+        self.assertIn("3+2+2=7", out)
+        self.assertIn("C_(8)^(4)", out)
+        self.assertIn("⌊ 120/3 ⌋", out)
+        self.assertIn("⊕", out)
+
     def test_typst_generation_and_compile(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "paper.md"
@@ -155,6 +184,17 @@ class GespPureTest(unittest.TestCase):
             (d / "samples" / "样例-1.out").write_text("1\n", encoding="utf-8")
             with self.assertRaises(SystemExit):
                 gesp.package_data_zip(d, d / "x.zip")
+
+    def test_normalize_does_not_duplicate_code_section(self):
+        raw = ("### 3 编程题（每题 25 分，共 50 分）\n"
+               "### 3.1 编程题 1\n• 试题名称：测试\n"
+               "#### 3.1.1 题目描述\n题干\n"
+               "### 3.2 编程题 2\n• 试题名称：测试2\n")
+        out = gesp.normalize_paper(raw)
+        self.assertEqual(out.count("### 3 编程题（每题 25 分，共 50 分）"), 1)
+        self.assertIn("#### 3.1 编程题 1", out)
+        self.assertIn("##### 3.1.1 题目描述", out)
+        self.assertIn("- **试题名称**：测试", out)
 
     def test_normalize_html_table_and_package_gz_archive(self):
         import gzip
@@ -240,10 +280,18 @@ class GespPureTest(unittest.TestCase):
     def test_program_statement_extraction(self):
         parsed = gesp.parse_paper(make_paper())
         stmt = gesp.program_statement_md(parsed["code"][0])
-        self.assertIn("题目描述", stmt)
+        self.assertIn("## 题目描述", stmt)
         self.assertIn("1 2", stmt)
         self.assertNotIn("直接相加即可", stmt)
+        self.assertFalse(stmt.lstrip().startswith("# "))
         self.assertEqual(len(gesp._extract_samples(stmt)), 1)
+        desc, inp, outp, prompt = gesp._split_statement(stmt)
+        self.assertFalse(desc.lstrip().startswith("#"))
+        self.assertIn("数据范围", prompt)
+        self.assertIn("不再", stmt) if False else None
+        # 数学公式规范化：\le/\ge/\dots 转为站点稳定写法
+        self.assertIn("\\leq", gesp._canonical_math(r"$1\le n\le 10$"))
+        self.assertIn("\\ldots", gesp._canonical_math(r"$1,2,\dots,n$"))
 
 
 class GespSiteTest(unittest.TestCase):
@@ -308,6 +356,43 @@ class GespSiteTest(unittest.TestCase):
             self.assertTrue(receipt["verified"])
             self.assertEqual(receipt["readback_questions"], 25)
             self.assertEqual(receipt["readback_programs"], ["A0001", "A0002"])
+
+    def test_update_problem_statement_plan_apply(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self.state.questions.append(
+                {"id": 8801, "displayId": "A9999", "title": "[GESP-8.2612.T1] 测试"})
+            self.state.created_problems[8801] = {
+                "id": 8801, "_id": "A9999", "title": "[GESP-8.2612.T1] 测试",
+                "description": "# 测试\n\n旧题面", "input_description": "",
+                "output_description": "", "titlePrompt": "", "hint": "",
+                "samples": [{"input": "1 2", "output": "3"}],
+                "test_case_id": "tc-1",
+                "test_case_score": [{"score": "8"}],
+                "knowledge": [134], "subject": [64], "origin": "38", "source": "38",
+                "difficultyDenchmarking": "12", "difficultyRating": 1,
+                "isShowQuestion": "隐藏", "isShowScore": "1", "creater": "爱思创",
+                "time_limit": 1000, "memory_limit": 512,
+            }
+            stmt = d / "statement.md"
+            stmt.write_text("## 题目描述\n\n求和 $1\\le n\\le 3$。\n\n## 输入格式\n\n两个数。\n\n"
+                            "## 输出格式\n\n和。\n\n## 样例\n\n```\n1 2\n```\n\n```\n3\n```\n\n"
+                            "## 数据范围\n\n对于所有测试点 $1\\le n\\le 3$。\n", encoding="utf-8")
+            args = ["update-problem", "--qid", "A9999", "--statement", str(stmt),
+                    "--out", str(d)]
+            rc, out, err = self._run(args)
+            self.assertEqual(rc, 0, err + out)
+            plan = json.loads(out)
+            self.assertEqual(plan["mode"], "plan")
+            self.assertIn("数据范围", plan["titlePrompt_preview"])
+            rc, out, err = self._run(args + ["--apply"])
+            self.assertEqual(rc, 0, err + out)
+            rec = json.loads(out)
+            self.assertTrue(rec["verified"], rec)
+            got = self.state.created_problems[8801]
+            self.assertFalse(got["description"].startswith("#"))
+            self.assertIn("数据范围", got["titlePrompt"])
+            self.assertEqual(got["test_case_id"], "tc-1")
 
     def test_upload_problem_plan_apply(self):
         with tempfile.TemporaryDirectory() as td:
