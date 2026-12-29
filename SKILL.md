@@ -380,8 +380,9 @@ python scripts/gesp.py doctor
 
 - `setup` 只保存令牌**文件路径**与 DataMaker 路径，不把令牌明文复制进配置；也支持环境变量
   `GESP_OCR_API_KEY` / `GESP_OCR_BASE_URL` / `GESP_OCR_MODEL` 与 `DATAMAKER_HOME`。
-- `doctor` 只读检查 python/配置/登录/OCR/typst/g++/DataMaker/中文字体，返回 JSON；关键项失败
-  按 `hint` 修复后重跑。不要在其他用户的机器上硬编码任何人的个人路径。
+- `doctor` 只读检查 python/配置/登录/OCR/typst/g++/DataMaker/中文字体，以及可选增强依赖
+  `markdown-it-py` / `latex2mathml`（缺失时 `site_html.py` 走内置 fallback，仍可正确发布）；返回
+  JSON，关键项失败按 `hint` 修复后重跑。不要在其他用户的机器上硬编码任何人的个人路径。
 - 普通教师账号调用 `/api/admin/test_case`、`/api/admin/problem` 可能无权限；`upload-problem`
   的 plan 会提示角色风险，apply 失败会指出权限/切换账号方法。`upload-paper` 使用教师侧组卷接口。
 
@@ -467,7 +468,9 @@ python scripts/gesp.py typst --paper work/26.09/paper.md --out work/26.09/analys
 ### 4.6 上传编程题与整套试卷（必须 plan → 用户确认 → apply）
 
 ```bash
-python scripts/gesp.py site-check --paper work/26.09/paper.md
+python scripts/gesp.py site-check --paper work/26.09/paper.md --level 8 --year 2026 --month 9
+python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/statement.md --out work/26.09/T1   # 修正已发布题面（只读 plan）
+python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/statement.md --out work/26.09/T1 --apply
 python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md   --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数" --out work/26.09/T1   # 只读 plan
 python scripts/gesp.py upload-problem ... --apply                                            # 用户确认后
 python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9   --ref "T1=A9086,T2=A9087" --out work/26.09                                                # 只读 plan
@@ -515,7 +518,8 @@ python scripts/gesp.py upload-paper ... --apply                                 
 - 不显示 token / 密码 / `ASC_AUTH_JSON` 原文。
 - 功能 3 使用「当前会话 agent 驱动」：先 `--phase prepare`，由当前模型写 `<out>/agent/` 源码，再 `--phase check` 本地验证；CLI 不调用外部 LLM，也不要为了跑 CLI 另外配置/切换模型。
 - 功能 4 的 OCR 密钥只从 APIKey 文件/环境读取，不打印、不写进任务目录；下载只允许 `gesp.ccf.org.cn`；默认走官方 PaddleOCR-VL Job API（`PP飞桨.txt` 令牌，模型 `PaddleOCR-VL-1.8`），保留旧 OpenAI 通道作备用。
-- 功能 4 上传前必须先 `site-check`；编程题若题库缺失，题号由用户指定；`upload-problem`/`upload-paper` 默认只读 plan，用户明确确认后才加 `--apply`；失败保留 `receipt.json` 续跑，不重复建考试/题。
+- 功能 4 上传前必须先 `site-check`；编程题若题库缺失，题号由用户指定；`upload-problem`/`upload-paper`/`update-problem` 默认只读 plan，用户明确确认后才加 `--apply`；失败保留 `receipt.json` 续跑，不重复建考试/题。
+- 功能 4 发布/修改题面后回读检查：GESP 客观题富文本必须有 katex-mathml 与 hljs code-block；编程题 `description` 不能带重复标题、`titlePrompt` 必须含数据范围/提示、公式用 `\leq/\geq/\ldots`。
 - 功能 3 只保留生成器源码（`gen.cpp`/`std.cpp`/`validator.cpp`/`brute.cpp`/`plan.json`），不要保存完整 `.in/.ans` 到同步盘；旧 `gen.cpp`/`std.cpp` 必须重新生成，不能直接沿用。
 - 官方真题仅限 NOIP/CSP/NOI/IOI/USACO，保留原始完整测试数据；GESP/蓝桥杯/海淀区及其他来源均属自制，需重新生成数据并按样例化保存。需要替换 OJ 数据时必须先完成生成器还原验证并由用户明确确认。
 
@@ -559,7 +563,9 @@ python scripts/gesp.py analysis-check --paper work/26.09/paper.md --compile
 python scripts/gesp.py typst --paper work/26.09/paper.md --out work/26.09/analysis.typ --title "C++ 八级 真题解析" --date "2026 年 9 月"
 python scripts/gesp.py data-prepare --paper work/26.09/paper.md --problem 1 --code A9086 --out work/26.09/T1
 python scripts/gesp.py data-check --code A9086 --out work/26.09/T1 --package
-python scripts/gesp.py site-check --paper work/26.09/paper.md
+python scripts/gesp.py site-check --paper work/26.09/paper.md --level 8 --year 2026 --month 9
+python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/statement.md
+python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/statement.md --apply
 python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数"
 python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9 --ref "T1=A9086,T2=A9087"
 ```

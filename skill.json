@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
   "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习/家庭作业；功能 2：增加复习题单；功能 3：用 DataMaker 生成有强度的题目测试数据；功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF，用 PaddleOCR-VL 解析，整理为 GESP 标准卷面 Markdown，生成逐题解析与参考程序验证，为编程题制作 DataMaker 测试数据并打包成站内上传格式，生成 Typst 解析文档并导出 PDF，检查/上传缺失编程题并上传整套 GESP 试卷（默认只读预览，用户确认后写入）。",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -66,6 +66,12 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.9.4",
+      "notes": [
+        "同步 SKILL.md：更新命令速查里的 site-check --level/--year/--month 与 update-problem plan/apply，补充 doctor 的 markdown_it/latex2mathml 可选依赖检查、题面回读检查边界说明"
+      ]
+    },
     {
       "version": "0.9.3",
       "notes": [
