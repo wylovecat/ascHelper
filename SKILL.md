@@ -1,6 +1,6 @@
 ---
 name: asc-teacher-helper
-description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。功能 2：增加复习题单（节假日/学期末额外复习题单）——同课程有复习题单则复用，否则从本班历史班测/作业每讲抽 1~2 题。功能 3：生成有强度的题目测试数据——基于题面与样例用 DataMaker 重新生成标程、规划、错解、生成器/校验器并做对拍、杀伤率与质量门禁验证；只保留生成器源码，不把完整测试数据放进同步盘。触发：布置班测/课堂练习/测试/作业、加复习题单/总复习/假期复习/期末复习题单、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、登录爱思创教师账号或首次使用缺少凭据等。
+description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。功能 2：增加复习题单（节假日/学期末额外复习题单）——同课程有复习题单则复用，否则从本班历史班测/作业每讲抽 1~2 题。功能 3：生成有强度的题目测试数据——基于题面与样例用 DataMaker 重新生成标程、规划、错解、生成器/校验器并做对拍、杀伤率与质量门禁验证；只保留生成器源码，不把完整测试数据放进同步盘。功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF、PaddleOCR-VL 解析、整理 GESP 标准卷面 Markdown、生成解析与参考程序验证、DataMaker 制作编程题数据并打包、生成 Typst 解析文档导出 PDF、检查/上传缺失编程题（题号由用户指定）、上传整套试卷。触发：布置班测/课堂练习/测试/作业、加复习题单/总复习/假期复习/期末复习题单、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、GESP真题/真题解析/下载真题/OCR解析/生成解析PDF/上传GESP试卷、登录爱思创教师账号或首次使用缺少凭据等。
 keywords:
   [
     爱思创,
@@ -24,6 +24,16 @@ keywords:
     教学工作,
     生成题目数据,
     测试数据,
+    GESP,
+    真题解析,
+    真题下载,
+    PaddleOCR,
+    OCR,
+    Typst,
+    PDF解析,
+    GESP试卷,
+    编程题上传,
+    试卷上传,
     造数据,
     加强数据,
     数据强度,
@@ -42,7 +52,8 @@ metadata:
 > 适用：爱思创（aisichuang.net）平台上的教师日常教学工作。
 > 接口依据：`references/endpoints.md`（teacherHelper 接口文档快照，2026-12-25）
 > + `references/class-test-work-write-api.md`（**班测 / 作业 写接口**补充，2026-12-25 静态逆向）
-> + `references/problem-data-generation.md`（**强测试数据生成流程/质量门禁**，2026-12-28）。
+> + `references/problem-data-generation.md`（**强测试数据生成流程/质量门禁**，2026-12-28）
+> + `references/gesp-analysis.md`（**GESP 真题解析全流程**，2026-12-29）。
 
 ## 功能清单
 
@@ -52,7 +63,8 @@ metadata:
 | 1 | 布置班级课堂练习（班测）/ 家庭作业 | ✅ 已实现 | `scripts/assign.py` |
 | 2 | 增加复习题单（长假 / 学期末额外复习题单） | ✅ 已实现 | `scripts/assign.py --kind review` |
 | 3 | 生成有强度的题目测试数据（DataMaker 重建） | ✅ 已实现 | `scripts/gen_data.py` |
-| 4+ | （随使用后续添加） | — | 见文末「扩展约定」 |
+| 4 | GESP 真题解析全流程（下载 / OCR / 规整 / 解析 / 数据 / Typst / 上传） | ✅ 已实现 | `scripts/gesp.py` |
+| 5+ | （随使用后续添加） | — | 见文末「扩展约定」 |
 
 ---
 
@@ -348,7 +360,114 @@ python scripts/gen_data.py --phase check --code A0645 --out "/path/to/out/A0645"
 
 ---
 
-## 4. 坑与边界（必须遵守）
+## 4. 功能 4：GESP 真题解析全流程
+
+适用：老师给一套 GESP 真题（或让从官网下载某年某月某级），要完整解析 Markdown、解析
+PDF、编程题数据与上传、整套试卷上传。入口 `scripts/gesp.py`，详细契约/接口见
+`references/gesp-analysis.md`，卷面标准 v1.2 见 Knowledge 库
+`03Resource/template/GESP真题解析markdown格式标准.md`。
+
+### 4.1 官方下载
+
+```bash
+python scripts/gesp.py download --year 2026 --month 9 --level 8           # 只列 PDF，不下
+python scripts/gesp.py download --year 2026 --month 9 --level 8 --apply --out work/26.09/pdf
+```
+
+- 只允许官方 `gesp.ccf.org.cn` 域名；索引页 `/101/1010/index.html` → 文章页 `/101/1010/<id>.html`
+  → `/101/attach/*.pdf`。筛选 `--year/--month/--level/--language`（默认 C++），也可直接传已有 PDF。
+
+### 4.2 PaddleOCR-VL 解析
+
+```bash
+python scripts/gesp.py ocr --pdf work/26.09/pdf/xxx.pdf --out work/26.09/ocr
+```
+
+- 默认走官方异步 Job API：提交 `POST https://paddleocr.aistudio-app.com/api/v2/ocr/jobs`
+  （multipart PDF + `model=PaddleOCR-VL-1.8` + `optionalPayload`），轮询
+  `GET .../jobs/<jobId>` 直到 done，再下载 `resultUrl.jsonUrl`（jsonl）里的
+  `layoutParsingResults`，落 `pages/page-XX.md`、`raw.md` 与图片。
+- 密钥读取顺序：`GESP_OCR_API_KEY` / `~/.config/asc-helper/gesp.json` /
+  `--ocr-key-file` / `APIKey` 目录（`0x0000_附录补充/APIKey`，可用 `ASC_APIKEY_DIR` 指定）；
+  官方 Job API 自动使用 `PP飞桨.txt`。**绝不自造 key、不回显、不写入日志/仓库**。
+- `job.json` 保留 jobId，可用 `--resume-job` 续跑；完成结果缓存，`--force` 才重新提交。
+- `--ocr-backend auto|paddleocr|openai` 默认 auto 走官方 Job API；旧 OpenAI 兼容通道
+  （SiliconFlow）作为备用通道保留。`--pages N` 可只保留前 N 页；`--doc-orientation` /
+  `--doc-unwarping` / `--chart-recognition` 对应 optionalPayload 三个开关。
+
+### 4.3 规整为卷面 Markdown 并补解析
+
+```bash
+python scripts/gesp.py normalize --input work/26.09/ocr/raw.md --out work/26.09/paper.md --mode draft
+python scripts/gesp.py validate --paper work/26.09/paper.md --mode draft
+# 当前会话模型读取 raw.md 与标准 v1.2，把 paper.md 逐题整理为完整卷面：15 单选/10 判断/2 编程，
+# 每题 callout 答案+解析+结论；编程题五层标题、四项元数据、样例 text 围栏、参考程序 cpp 围栏。
+python scripts/gesp.py validate --paper work/26.09/paper.md --mode submit
+python scripts/gesp.py analysis-check --paper work/26.09/paper.md --compile --out work/26.09/analysis_check.json
+```
+
+- `normalize` 是确定性版式归一（删 H1/frontmatter/页码、三大题节标题、选项、围栏语言）；
+  OCR 噪声大时由**当前会话模型**按标准逐题整理（不调用外部 LLM 服务），再跑门禁。
+- 解析规则：单选/判断逐题独立推导并核对官方答案；计数/复杂度/组合给可复算过程；
+  判断题结论写「正确/错误」；编程题解析写题意/思路/复杂度/实现要点，变量名与参考程序一致；
+  参考程序必须 `g++ -std=c++17 -O2` 编译过且全部样例输出一致（`analysis-check --compile`）。
+- 官方真题有自身矛盾时**不改写官方内容**（照原样保留并记入说明/日志），OCR 看不清写
+  `[待核对]` 交老师确认，不编造数字/公式/答案。
+- 编程题元数据「爱思创OJ题号」先用 `site-check` 查站点：卷面未写级别/年月时加
+  `--level --year --month`（用 ASCII 前缀 `[GESP-级.年月.Tn]` 搜索，并对题名做 NFKC 归一化，
+  站点题名可能含 `线⽹建设` 这类兼容部首字符）；已有则填真实 `A####`；未命中时写
+  「待确认」，**题号必须由用户指定**后才能上传。
+
+### 4.4 编程题 DataMaker 数据与站内上传 zip
+
+```bash
+python scripts/gesp.py data-prepare --paper work/26.09/paper.md --problem 1 --code A9086 --out work/26.09/T1
+# 当前会话模型写 work/26.09/T1/agent/{std.cpp,plan.json,gen.cpp,validator.cpp,brute.cpp}（SPJ 加 checker.cpp）
+python scripts/gesp.py data-check --code A9086 --out work/26.09/T1 --package
+# 或对已有 DataMaker 工作区/目录/zip 单独打包：
+python scripts/gesp.py data-package --src <工作区> --out work/26.09/T1/A9086_data.zip --statement work/26.09/T1/statement.md
+```
+
+- 复用功能 3 的 `gen_data.py` 当前会话模型流程：DataMaker 准备、编译、主流程、对拍、杀伤率、
+  质量门禁；质量门禁未过不能声称强数据，继续修源码重跑。
+- `data-package` 只保留根级扁平 `N.in/N.out`（DEFLATE、≤200 点、≤50MB），同时写
+  `statement.md` 与 `meta.json`；`tests/` 为空时读 `tests-archive/*.in.gz|*.ans.gz`，
+  **绝不把 samples/ 当测试点**；完整 `.in/.ans` 仍留在本地 DataMaker 工作区，不进同步盘。
+- 官方 OCR 的 `□ A.`、HTML 答案表和 `$ x $` 空格已由 `normalize` 归一；OCR 代码行的行号与
+  围栏仍需当前会话模型整理；解析正文不要用 ✓/✕（全文禁词，改用“一致/已核对”）。
+
+### 4.5 Typst 解析文档导出 PDF
+
+```bash
+python scripts/gesp.py typst --paper work/26.09/paper.md --out work/26.09/analysis.typ   --pdf work/26.09/analysis.pdf --title "C++ 八级 真题解析" --date "2026 年 9 月"
+```
+
+- 版式参考 `26.12/analysis.typ`：答案速查表、单选/判断逐题解析、编程题题意与思路、参考程序
+  行号代码块；自动转 LaTeX→Typst 数学并调用本机 `typst compile`；失败回传 stderr，不交付半成品。
+
+### 4.6 上传编程题与整套试卷（必须 plan → 用户确认 → apply）
+
+```bash
+python scripts/gesp.py site-check --paper work/26.09/paper.md
+python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md   --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数" --out work/26.09/T1   # 只读 plan
+python scripts/gesp.py upload-problem ... --apply                                            # 用户确认后
+python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9   --ref "T1=A9086,T2=A9087" --out work/26.09                                                # 只读 plan
+python scripts/gesp.py upload-paper ... --apply                                             # 用户确认后
+```
+
+- `site-check` 按题号/题名精确查题库；缺失的编程题：**先让用户指定题号 `--qid`** 再
+  `upload-problem`（自动从题面抽样例，样例缺失当场拦下，不造假样例；默认建题状态隐藏）。
+- `upload-paper` 先干跑查齐两道编程题（查不到不建考试，零残留）、同名预检；创建考试时
+  标签 id 从 `/gesp/student/getListLabelCode` 实时查（不硬编码）；提交单选/判断、挂编程题
+  后必须读回 `examInfo.questionList` 数量、`listExamProgramItem` 的 displayId 与总分核对。
+- 任一步失败保留 `receipt.json`（`test_case_id` / `exam_id` / stage），按回执续跑，**不要
+  重复创建**；不自动删除站点考试或题目。鉴权失效走 `scripts/asc_api.py login`。
+- 站点写入不可逆，**绝不能跳过 plan 和用户确认直接 `--apply`**；同名重复必须老师确认后
+  才用 `--allow-duplicate`。
+
+---
+
+## 5. 坑与边界（必须遵守）
 
 - `find-class` 的 `suggestions`（同一天不同时间段/邻近日期/相近课程）只作提示，**不要自动替老师改日期或班级**；确认后再走 `plan`/`apply`。
 - `--kind both` 写入时两项独立，失败一项时保留已成功项并按 `results` / `createdId` 续跑，**不要整组重放提交**。
@@ -364,12 +483,14 @@ python scripts/gen_data.py --phase check --code A0645 --out "/path/to/out/A0645"
 - 不要把班记录整条打印出来：里面有 `classroomPassword`、`classroomBulletin` 等，`assign.py` 只输出安全字段，自己拼消息时也别带。
 - 不显示 token / 密码 / `ASC_AUTH_JSON` 原文。
 - 功能 3 使用「当前会话 agent 驱动」：先 `--phase prepare`，由当前模型写 `<out>/agent/` 源码，再 `--phase check` 本地验证；CLI 不调用外部 LLM，也不要为了跑 CLI 另外配置/切换模型。
+- 功能 4 的 OCR 密钥只从 APIKey 文件/环境读取，不打印、不写进任务目录；下载只允许 `gesp.ccf.org.cn`；默认走官方 PaddleOCR-VL Job API（`PP飞桨.txt` 令牌，模型 `PaddleOCR-VL-1.8`），保留旧 OpenAI 通道作备用。
+- 功能 4 上传前必须先 `site-check`；编程题若题库缺失，题号由用户指定；`upload-problem`/`upload-paper` 默认只读 plan，用户明确确认后才加 `--apply`；失败保留 `receipt.json` 续跑，不重复建考试/题。
 - 功能 3 只保留生成器源码（`gen.cpp`/`std.cpp`/`validator.cpp`/`brute.cpp`/`plan.json`），不要保存完整 `.in/.ans` 到同步盘；旧 `gen.cpp`/`std.cpp` 必须重新生成，不能直接沿用。
 - 官方真题仅限 NOIP/CSP/NOI/IOI/USACO，保留原始完整测试数据；GESP/蓝桥杯/海淀区及其他来源均属自制，需重新生成数据并按样例化保存。需要替换 OJ 数据时必须先完成生成器还原验证并由用户明确确认。
 
 ---
 
-## 5. 命令速查
+## 6. 命令速查
 
 > 平台：Windows 用 `python`；Linux/macOS 通常用 `python3`（下方示例的 `python` 按平台替换）。
 
@@ -395,6 +516,19 @@ python scripts/assign.py add-questions --kind test --id 29114 --questions A0647 
 python scripts/gen_data.py --phase prepare --code A0645 --statement path/statement.md --samples path/samples --out out/A0645
 python scripts/gen_data.py --phase check   --code A0645 --out out/A0645          # 当前会话模型生成后本地验证
 python scripts/gen_data.py --phase prepare --code A0645 --statement path/statement.md --out out/A0645 --special-judge
+
+# 功能 4：GESP 真题解析
+python scripts/gesp.py download --year 2026 --month 9 --level 8 --apply --out work/26.09/pdf
+python scripts/gesp.py ocr --pdf work/26.09/pdf/xxx.pdf --out work/26.09/ocr
+python scripts/gesp.py normalize --input work/26.09/ocr/raw.md --out work/26.09/paper.md
+python scripts/gesp.py validate --paper work/26.09/paper.md --mode submit
+python scripts/gesp.py analysis-check --paper work/26.09/paper.md --compile
+python scripts/gesp.py typst --paper work/26.09/paper.md --out work/26.09/analysis.typ --title "C++ 八级 真题解析" --date "2026 年 9 月"
+python scripts/gesp.py data-prepare --paper work/26.09/paper.md --problem 1 --code A9086 --out work/26.09/T1
+python scripts/gesp.py data-check --code A9086 --out work/26.09/T1 --package
+python scripts/gesp.py site-check --paper work/26.09/paper.md
+python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数"
+python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9 --ref "T1=A9086,T2=A9087"
 ```
 
 可选环境变量：`ASC_AUTH_JSON`、`ASC_AUTH_FILE`、`ASC_BASE_URL`（测试用）、`ASC_PHONE`/`ASC_PASSWORD`（不推荐）。
@@ -402,7 +536,7 @@ python scripts/gen_data.py --phase prepare --code A0645 --statement path/stateme
 
 ---
 
-## 6. 扩展约定（功能 4+ 以后加）
+## 7. 扩展约定（功能 5+ 以后加）
 
 1. 先在 `references/` 记清新接口（参数、返回、可信度：验证✅ / 静态逆向⚠️）。
 2. 在 `scripts/asc_api.py` 加最小封装，在 `scripts/assign.py`（或新脚本）加子命令。

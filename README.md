@@ -12,6 +12,7 @@
 | 1 | 布置班级课堂练习（班测）/ 家庭作业 | 按老师描述的时间定位班级 → 校正实际课次 → 创建班测/作业 → 加题（指定题号/题名，或自动参考同课程同讲的题）；可继承历史命名风格、写前防同名重复；支持口语时间段/口语课次筛选、邻近日期候选提示、一次生成并写入「课堂练习+作业」（`--kind both`）和 `--summary` 精简输出 |
 | 2 | 增加复习题单（长假 / 学期末） | `--kind review`：额外创建一份家庭作业形式的复习题单；同课程已有复习题单则直接复用题目，否则从本班历史班测/作业中按讲次每讲抽 1~2 题（默认 2，`--per-lesson` 可调），优先抽课堂练习中的模板题，并记录每讲抽题来源与不足提醒 |
 | 3 | 生成有强度的题目测试数据 | `gen_data.py`：当前会话模型按题面与样例生成标程、测试点规划、错解、生成器/校验器/对拍解；CLI 只做本地 DataMaker 准备、编译、主流程、对拍、杀伤率、质量门禁（不调用外部 LLM）；通过后只保留生成器源码与 `rebuild.json`，不把完整 `.in/.ans` 写进同步盘；官方真题仅限 NOIP/CSP/NOI/IOI/USACO 保留原始完整数据；其他来源（含 GESP/蓝桥杯/海淀区等）按自制题样化 |
+| 4 | GESP 真题解析全流程 | `gesp.py`：从官方站点下载真题 PDF → PaddleOCR-VL 逐页解析 → 规整 GESP 标准卷面 Markdown → 当前会话模型补解析并用 `analysis-check` 校验参考程序/样例 → DataMaker 制作编程题测试数据并打包成站点扁平 zip → 生成 `analysis.typ` 并导出 PDF → 检查/上传缺失编程题（题号由用户指定）→ 上传整套 GESP 试卷（只读 plan 确认后 apply）；详见 `references/gesp-analysis.md` |
 
 后续功能按使用需要追加。
 
@@ -28,13 +29,16 @@ scripts/
   schedule.py                         # 班级时间匹配 / 课次推算（纯函数）
   assign.py                           # 功能 1/2 CLI：find-class / plan / apply / add-questions / list（--kind review）
   gen_data.py                         # 功能 3 CLI：用 DataMaker 生成有强度的题目数据（只留生成器源码）
+  gesp.py                             # 功能 4 CLI：GESP 真题下载/OCR/规整/解析门禁/数据/Typst/上传
 tests/
   fake_asc.py                         # 本地假站点（离线回归，不触达真实站点）
   test_assign.py                      # 业务主流程回归
   test_login_ui.py                    # 本机浏览器登录页的回归
   test_gen_data.py                    # 功能 3 样例解析/CLI 离线回归
+  test_gesp.py                        # 功能 4 离线回归（fake 站点 + 真实 typst 编译）
 references/
   problem-data-generation.md          # 功能 3 流程、强数据验收口径、当前会话驱动与坑
+  gesp-analysis.md                    # 功能 4 接口/卷面标准/OCR/Typst/数据/上传口径
 ```
 
 ## 快速开始
@@ -65,6 +69,25 @@ python scripts/gen_data.py --phase check --code A0645 --out /path/to/out/A0645
 ```
 
 功能 3 依赖本地 DataMakerHelper（`DATAMAKER_HOME`，或同级 `../DataMakerHelper`，或用 `--dmh` 指定）。`--phase prepare/check` 只做本地准备、编译和验证，源码由当前会话模型生成，**不调用外部 LLM**。详细流程与验收口径见 `references/problem-data-generation.md`。
+
+# 6) 功能 4：GESP 真题解析（完整流程见 references/gesp-analysis.md）
+python scripts/gesp.py download --year 2026 --month 9 --level 8          # 只列官方 PDF
+python scripts/gesp.py download --year 2026 --month 9 --level 8 --apply --out work/26.09/pdf
+python scripts/gesp.py ocr --pdf work/26.09/pdf/xxx.pdf --out work/26.09/ocr
+python scripts/gesp.py normalize --input work/26.09/ocr/raw.md --out work/26.09/paper.md
+python scripts/gesp.py validate --paper work/26.09/paper.md --mode draft
+# 当前会话模型按标准补齐题干/选项/答案/解析；随后：
+python scripts/gesp.py analysis-check --paper work/26.09/paper.md --compile
+python scripts/gesp.py typst --paper work/26.09/paper.md --out work/26.09/analysis.typ --title "C++ 八级 真题解析" --date "2026 年 9 月"
+python scripts/gesp.py data-prepare --paper work/26.09/paper.md --problem 1 --code A9086 --out work/26.09/T1
+# 当前会话模型写 work/26.09/T1/agent/{std.cpp,plan.json,gen.cpp,validator.cpp,brute.cpp}，再：
+python scripts/gesp.py data-check --code A9086 --out work/26.09/T1 --package
+python scripts/gesp.py site-check --paper work/26.09/paper.md
+python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数" --out work/26.09/T1   # plan
+python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9 --ref "T1=A9086,T2=A9087" --out work/26.09   # plan；确认后加 --apply
+```
+
+功能 4 的 OCR 默认走官方 PaddleOCR-VL 异步 Job API（`https://paddleocr.aistudio-app.com/api/v2/ocr/jobs`，模型 `PaddleOCR-VL-1.8`），令牌自动从 `0x0000_附录补充/APIKey/PP飞桨.txt` 或环境变量读取，不回显；支持 jobId 续跑/缓存与旧 OpenAI 兼容通道备用。下载只允许 `gesp.ccf.org.cn`；站内上传默认只读 `plan`，**用户明确确认后才加 `--apply`**。
 
 跨平台命令说明：Windows 本机若 `python3` 指向失效的 WindowsApps 别名，请改用 `python`；Linux/macOS 通常直接用 `python3`（没有 `python` 时把示例里的 `python` 换成 `python3`）。
 

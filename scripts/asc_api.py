@@ -240,6 +240,39 @@ class AscClient:
             raise AscError(f"网络错误：{e.reason}") from None
         return self._handle_text(text, raw)
 
+    def _post_multipart(self, path: str, fields: dict | None = None,
+                        files: dict | None = None, raw: bool = True):
+        """POST multipart/form-data（测试数据 zip / 图片上传用）。"""
+        boundary = "----AscHelperBoundary" + secrets.token_hex(12)
+        chunks: list[bytes] = []
+        for k, v in (fields or {}).items():
+            chunks.append(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n"
+                f"{v}\r\n".encode("utf-8"))
+        for field, spec in (files or {}).items():
+            filename, content, ctype = spec
+            chunks.append(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; "
+                f"filename=\"{filename}\"\r\nContent-Type: {ctype}\r\n\r\n".encode("utf-8"))
+            chunks.append(content if isinstance(content, bytes) else str(content).encode())
+            chunks.append(b"\r\n")
+        chunks.append(f"--{boundary}--\r\n".encode("ascii"))
+        body = b"".join(chunks)
+        headers = self._headers({"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        url = self.base_url + path
+        self._polite()
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=max(self.timeout, 120.0)) as resp:
+                text = resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace") if e.fp else ""
+            if not text.strip():
+                raise AscError(f"HTTP {e.code} {e.reason}", code=e.code) from None
+        except urllib.error.URLError as e:
+            raise AscError(f"网络错误：{e.reason}") from None
+        return self._handle_text(text, raw)
+
     def _get(self, path: str, params: dict | None = None):
         return self._request("GET", path, params=params)
 
@@ -394,6 +427,76 @@ class AscClient:
             "knowledgeId": "", "origin": "", "level": 0,
             "ruleType": "", "course": "",
         }) or {}
+
+    # ---------- GESP 题库 / 组卷（teacherHelper 实测口径，见 references/gesp-analysis.md） ----------
+
+    def gesp_label_codes(self) -> dict:
+        return self._get("/gesp/student/getListLabelCode", params={
+            "code": "gesp_level,past_year,model_year"}) or {}
+
+    def exam_add(self, payload: dict) -> dict:
+        return self._post("/gesp/teacher/examAdd", payload) or {}
+
+    def exam_info(self, exam_id: int) -> dict:
+        return self._get("/gesp/teacher/examInfo", {"examId": exam_id}) or {}
+
+    def exam_ques_add(self, exam_id: int, question_list: list):
+        return self._post("/gesp/teacher/addExamQues",
+                          {"id": exam_id, "questionList": question_list})
+
+    def exam_program_add(self, exam_id: int, question_type_list: list):
+        return self._post("/gesp/teacher/addExamProgramItem",
+                          {"id": exam_id, "questionTypeList": question_type_list})
+
+    def exam_program_list(self, exam_id: int) -> dict:
+        return self._get("/gesp/teacher/listExamProgramItem",
+                         {"examId": exam_id}) or {}
+
+    def exam_list(self, page: int = 1, page_size: int = 50) -> dict:
+        return self._post("/gesp/teacher/examList",
+                          {"page": page, "pageSize": page_size}) or {}
+
+    def all_exams(self, page_size: int = 50) -> list[dict]:
+        out: list[dict] = []
+        for page in range(1, 30):
+            d = self.exam_list(page, page_size) or {}
+            recs = d.get("list") or d.get("records") or []
+            out.extend(recs)
+            if not recs or len(recs) < page_size:
+                break
+        return out
+
+    def problem_labels(self) -> dict:
+        out: dict = {}
+        try:
+            tk = self._get("/lable/TkChooseQuestion") or {}
+        except AscError:
+            tk = {}
+        try:
+            dl = self._get("/difficulty/getDifficultyList") or {}
+        except AscError:
+            dl = {}
+        out["knowledgeTwo"] = tk.get("knowledgeTwo")
+        out["subjects"] = tk.get("subjects")
+        out["origins"] = tk.get("origins")
+        out["difficulty"] = dl.get("difficultyBenchmarkings")
+        return out
+
+    def upload_test_case(self, filename: str, data: bytes, spj: bool = False) -> dict:
+        text = self._post_multipart(
+            "/api/admin/test_case",
+            fields={"spj": "true" if spj else "false"},
+            files={"file": (filename, data, "application/zip")}, raw=False)
+        return text or {}
+
+    def create_problem(self, payload: dict):
+        return self._post("/api/admin/problem", payload)
+
+    def get_problem_oj_dto(self, problem_id: int) -> dict:
+        return self._get("/api/getProblemOjDto", {"problemId": problem_id}) or {}
+
+    def question_tk_page(self, title: str = "", page: int = 1, page_size: int = 20) -> dict:
+        return self.question_page(title, page, page_size)
 
     # ---------- 写接口（前端 2026-12-25 静态逆向，未实测过写） ----------
 

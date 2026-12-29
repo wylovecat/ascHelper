@@ -215,6 +215,12 @@ class FakeState:
         self.fail_add_topics_kind = None  # None / "test" / "work"
         self.fail_create = False
         self.auth_token = TOKEN
+        self.gesp_exams: dict[int, dict] = {}
+        self.gesp_programs: dict[int, list[dict]] = {}
+        self.next_exam_id = 9001
+        self.created_problems: dict[int, dict] = {}
+        self.next_problem_id = 10001
+        self.uploaded_cases: list[dict] = []
 
     # -- helpers --
     def find_question(self, qid: int):
@@ -303,6 +309,82 @@ def make_handler(state: FakeState):
                 except ValueError:
                     body = None
             self._record(method, path, query, body)
+
+            # ---------- GESP / 组卷 / 编程题上传（离线夹具） ----------
+            if path == "/gesp/student/getListLabelCode":
+                return self._send({"code": 200, "msg": "success", "data": {
+                    "gesp_level": [
+                        {"id": 15 + i, "labelName": f"GESP{c}级"}
+                        for i, c in enumerate("一二三四五六七八")],
+                    "past_year": [{"id": 95, "labelName": "2026真题"}],
+                    "model_year": [{"id": 96, "labelName": "2026年模考题"}],
+                }})
+            if path == "/gesp/teacher/examAdd":
+                eid = state.next_exam_id; state.next_exam_id += 1
+                b = body or {}
+                state.gesp_exams[eid] = {
+                    "id": eid, "examName": b.get("examName"),
+                    "questionList": [], "totalScore": 0,
+                }
+                state.gesp_programs[eid] = []
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.gesp_exams[eid]})
+            if path == "/gesp/teacher/addExamQues":
+                b = body or {}; eid = int(b.get("id") or 0)
+                ex = state.gesp_exams.get(eid)
+                if not ex:
+                    return self._send({"code": 0, "msg": "考试不存在", "data": None})
+                ex["questionList"] = b.get("questionList") or []
+                ex["totalScore"] = sum(int(q.get("score") or 0) for q in ex["questionList"])
+                return self._send({"code": 200, "msg": "success", "data": ex})
+            if path == "/gesp/teacher/addExamProgramItem":
+                b = body or {}; eid = int(b.get("id") or 0)
+                ex = state.gesp_exams.get(eid)
+                if not ex:
+                    return self._send({"code": 0, "msg": "考试不存在", "data": None})
+                state.gesp_programs[eid] = b.get("questionTypeList") or []
+                ex["totalScore"] = sum(int(q.get("score") or 0) for q in ex["questionList"]) + \
+                    sum(int(q.get("questionScore") or 0) for q in state.gesp_programs[eid])
+                return self._send({"code": 200, "msg": "success", "data": ex})
+            if path == "/gesp/teacher/examInfo":
+                eid = int(query.get("examId") or 0)
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.gesp_exams.get(eid, {})})
+            if path == "/gesp/teacher/listExamProgramItem":
+                eid = int(query.get("examId") or 0)
+                return self._send({"code": 200, "msg": "success", "data": {
+                    "questionTypeList": state.gesp_programs.get(eid, [])}})
+            if path == "/gesp/teacher/examList":
+                recs = [{"id": e["id"], "examName": e["examName"]}
+                        for e in state.gesp_exams.values()]
+                return self._send({"code": 200, "msg": "success",
+                                   "data": {"list": recs, "total": len(recs)}})
+            if path == "/lable/TkChooseQuestion":
+                return self._send({"code": 200, "msg": "success", "data": {
+                    "knowledgeTwo": [{"id": 134, "knowledge": "其他"}],
+                    "subjects": [{"id": 64, "subjectId": "其他"}],
+                    "origins": [{"id": 38, "originId": "其他"}],
+                    "knowledges": []}})
+            if path == "/difficulty/getDifficultyList":
+                return self._send({"code": 200, "msg": "success", "data": {
+                    "difficultyBenchmarkings": [{"id": 2, "name": "其他"}]}})
+            if path == "/api/admin/test_case":
+                cid = 7000 + len(state.uploaded_cases) + 1
+                state.uploaded_cases.append({"id": cid})
+                return self._send({"code": 200, "msg": "success",
+                                   "data": {"id": cid,
+                                            "info": [{"score": 100, "testCaseId": 1}]}})
+            if path == "/api/admin/problem":
+                b = body or {}
+                pid = state.next_problem_id; state.next_problem_id += 1
+                state.created_problems[pid] = {**b, "id": pid,
+                                               "title": b.get("title")}
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.created_problems[pid]})
+            if path == "/api/getProblemOjDto":
+                pid = int(query.get("problemId") or 0)
+                return self._send({"code": 200, "msg": "success",
+                                   "data": state.created_problems.get(pid, {})})
 
             if path == "/api/profile":
                 return self._send({"code": 200, "msg": "success",
