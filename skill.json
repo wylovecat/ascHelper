@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
   "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习/家庭作业；功能 2：增加复习题单；功能 3：用 DataMaker 生成有强度的题目测试数据；功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF，用 PaddleOCR-VL 解析，整理为 GESP 标准卷面 Markdown，生成逐题解析与参考程序验证，为编程题制作 DataMaker 测试数据并打包成站内上传格式，生成 Typst 解析文档并导出 PDF，检查/上传缺失编程题并上传整套 GESP 试卷（默认只读预览，用户确认后写入）。",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -64,6 +64,16 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.9.0",
+      "notes": [
+        "易用性改造：新增 gesp.py doctor 环境自检（Python/配置/登录/OCR/typst/g++/DataMaker/中文字体）与 setup 个人配置写入（只保存令牌文件路径，chmod 600）",
+        "移除代码与文档中的个人机器绝对路径（默认 APIKey 目录改为 ~/.config/asc-helper/keys）；支持配置中 ocr_key_file/api_key_dir/dmh",
+        "upload-problem 增加角色权限警告与上传失败（权限/登录）分阶段错误提示；main 统一捕获 AUTH_REQUIRED 给出 asc_api.py login 提示",
+        "Typst 字体 fallback 覆盖 Windows/macOS/Linux 常见中文字体与等宽字体",
+        "README/SKILL/references 补充其他用户首次安装配置与自检步骤；离线回归新增 setup/doctor 用例共 13 项"
+      ]
+    },
     {
       "version": "0.8.2",
       "notes": [

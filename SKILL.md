@@ -367,6 +367,24 @@ PDF、编程题数据与上传、整套试卷上传。入口 `scripts/gesp.py`�
 `references/gesp-analysis.md`，卷面标准 v1.2 见 Knowledge 库
 `03Resource/template/GESP真题解析markdown格式标准.md`。
 
+### 4.0 其他用户首次配置与自检
+
+其他用户首次使用先准备并按顺序检查：Python 3.9+、`typst`、支持 C++17 的 `g++`、
+DataMakerHelper（克隆到任意目录；仅编程题数据阶段需要）、爱思创教师账号、
+自己的 PaddleOCR / 飞桨令牌文件。个人配置放 `~/.config/asc-helper/gesp.json`（chmod 600）：
+
+```bash
+python scripts/gesp.py setup --ocr-key-file ~/.config/asc-helper/keys/PP飞桨.txt --dmh ../DataMakerHelper
+python scripts/gesp.py doctor
+```
+
+- `setup` 只保存令牌**文件路径**与 DataMaker 路径，不把令牌明文复制进配置；也支持环境变量
+  `GESP_OCR_API_KEY` / `GESP_OCR_BASE_URL` / `GESP_OCR_MODEL` 与 `DATAMAKER_HOME`。
+- `doctor` 只读检查 python/配置/登录/OCR/typst/g++/DataMaker/中文字体，返回 JSON；关键项失败
+  按 `hint` 修复后重跑。不要在其他用户的机器上硬编码任何人的个人路径。
+- 普通教师账号调用 `/api/admin/test_case`、`/api/admin/problem` 可能无权限；`upload-problem`
+  的 plan 会提示角色风险，apply 失败会指出权限/切换账号方法。`upload-paper` 使用教师侧组卷接口。
+
 ### 4.1 官方下载
 
 ```bash
@@ -387,9 +405,10 @@ python scripts/gesp.py ocr --pdf work/26.09/pdf/xxx.pdf --out work/26.09/ocr
   （multipart PDF + `model=PaddleOCR-VL-1.8` + `optionalPayload`），轮询
   `GET .../jobs/<jobId>` 直到 done，再下载 `resultUrl.jsonUrl`（jsonl）里的
   `layoutParsingResults`，落 `pages/page-XX.md`、`raw.md` 与图片。
-- 密钥读取顺序：`GESP_OCR_API_KEY` / `~/.config/asc-helper/gesp.json` /
-  `--ocr-key-file` / `APIKey` 目录（`0x0000_附录补充/APIKey`，可用 `ASC_APIKEY_DIR` 指定）；
-  官方 Job API 自动使用 `PP飞桨.txt`。**绝不自造 key、不回显、不写入日志/仓库**。
+- 密钥读取顺序：`GESP_OCR_API_KEY` / `~/.config/asc-helper/gesp.json` 的
+  `ocr_key_file` 或 `ocr_api_key` / `--ocr-key-file` / 配置的 `api_key_dir` 或
+  `ASC_APIKEY_DIR`（默认 `~/.config/asc-helper/keys`）。官方 Job API 优先读 `PP*.txt`。
+  **绝不自造 key、不回显、不写入日志/仓库**。
 - `job.json` 保留 jobId，可用 `--resume-job` 续跑；完成结果缓存，`--force` 才重新提交。
 - `--ocr-backend auto|paddleocr|openai` 默认 auto 走官方 Job API；旧 OpenAI 兼容通道
   （SiliconFlow）作为备用通道保留。`--pages N` 可只保留前 N 页；`--doc-orientation` /
@@ -518,6 +537,8 @@ python scripts/gen_data.py --phase check   --code A0645 --out out/A0645         
 python scripts/gen_data.py --phase prepare --code A0645 --statement path/statement.md --out out/A0645 --special-judge
 
 # 功能 4：GESP 真题解析
+python scripts/gesp.py setup --ocr-key-file /path/to/PP飞桨.txt --dmh /path/to/DataMakerHelper
+python scripts/gesp.py doctor
 python scripts/gesp.py download --year 2026 --month 9 --level 8 --apply --out work/26.09/pdf
 python scripts/gesp.py ocr --pdf work/26.09/pdf/xxx.pdf --out work/26.09/ocr
 python scripts/gesp.py normalize --input work/26.09/ocr/raw.md --out work/26.09/paper.md

@@ -44,7 +44,7 @@ DEFAULT_OCR_BASE = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
 DEFAULT_OCR_MODEL = "PaddleOCR-VL-1.8"
 OPENAI_OCR_BASE = "https://api.siliconflow.cn/v1"
 OPENAI_OCR_MODEL = "PaddlePaddle/PaddleOCR-VL-1.5"
-DEFAULT_APIKEY_DIR = Path.home() / "Nutstore Files/aisichuang/0x0000_附录补充/APIKey"
+DEFAULT_APIKEY_DIR = Path.home() / ".config" / "asc-helper" / "keys"
 GESP_CONFIG = Path.home() / ".config" / "asc-helper" / "gesp.json"
 
 SECTION_SINGLE = "### 1 单选题（每题 2 分，共 30 分）"
@@ -242,13 +242,15 @@ def resolve_ocr_config(args) -> dict:
     key = os.environ.get("GESP_OCR_API_KEY") or cfg.get("ocr_api_key") or ""
     source = "env/config" if key else ""
     if not key:
-        kf = getattr(args, "ocr_key_file", None)
+        kf = (getattr(args, "ocr_key_file", None)
+              or cfg.get("ocr_key_file") or "")
         cands: list[Path] = []
         if kf:
             cands.append(Path(kf).expanduser())
         else:
             api_dir = Path(os.environ.get("ASC_APIKEY_DIR") or
-                           (getattr(args, "api_key_dir", None) or DEFAULT_APIKEY_DIR))
+                           (getattr(args, "api_key_dir", None)
+                            or cfg.get("api_key_dir") or DEFAULT_APIKEY_DIR))
             if api_dir.is_dir():
                 if "aistudio-app.com" in base:
                     # 官方 PaddleOCR-VL Job API 使用飞桨/星河令牌（PP飞桨.txt）
@@ -268,8 +270,9 @@ def resolve_ocr_config(args) -> dict:
                     pass
                 break
     if not key:
-        raise SystemExit("找不到 OCR API Key：请设置 GESP_OCR_API_KEY，或用 --ocr-key-file "
-                         "指向 APIKey 目录下的密钥文件；不要写进命令历史。")
+        raise SystemExit("找不到 OCR API Key：请运行 `python scripts/gesp.py setup "
+                         "--ocr-key-file <令牌文件路径>` 写入个人配置，或设置环境变量 "
+                         "GESP_OCR_API_KEY；不要在对话/仓库中粘贴密钥。")
     return {"base_url": base, "api_key": key, "model": model,
             "key_source": source}
 
@@ -1171,8 +1174,10 @@ _TYPST_CONF = '''// 自动生成：ascHelper GESP 解析
     ],
   )
   set page(paper: "a4", margin: 2cm, numbering: "1")
-  set text(font: ((name: "fira code", covers: "latin-in-cjk"), "LXGW WenKai",
-                  "Noto Serif CJK SC", "SimSun"), size: 11.5pt, lang: "zh")
+  set text(font: ((name: "fira code", covers: "latin-in-cjk"), "Consolas",
+                  "Menlo", "DejaVu Sans Mono", "LXGW WenKai", "Noto Serif CJK SC",
+                  "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei",
+                  "PingFang SC", "SimSun", "Songti SC"), size: 11.5pt, lang: "zh")
   set par(justify: true, leading: 1.02em, spacing: 0.72em)
   align(center, text(19pt)[*#course*\\ #title])
   align(center, text(14pt)[#date])
@@ -1451,7 +1456,8 @@ def cmd_data_prepare(args) -> int:
         _write(samples_dir / f"{i}.in", inp)
         _write(samples_dir / f"{i}.out", outp)
     tl = int(args.time_limit or 1000)
-    dmh = gen_data.resolve_dmh(args.dmh)
+    dmh_arg = args.dmh or _load_gesp_config().get("dmh")
+    dmh = gen_data.resolve_dmh(dmh_arg)
     task = gen_data.prepare_agent(
         args.code, stmt, samples, out_dir, dmh=dmh, time_limit_ms=tl,
         spj=args.special_judge,
@@ -1465,7 +1471,8 @@ def cmd_data_prepare(args) -> int:
 def cmd_data_check(args) -> int:
     import gen_data
     out_dir = Path(args.out).expanduser()
-    dmh = gen_data.resolve_dmh(args.dmh)
+    dmh_arg = args.dmh or _load_gesp_config().get("dmh")
+    dmh = gen_data.resolve_dmh(dmh_arg)
     res = gen_data.check_agent(args.code, out_dir, dmh=dmh)
     workspace = None
     task_p = out_dir / "agent_task.json"
@@ -1781,11 +1788,20 @@ def cmd_upload_problem(args) -> int:
     if conflict:
         _json_out({"ok": False, "stage": "duplicate_check", "detail": conflict})
         return 1
+    warnings = []
+    role = str(getattr(client, "role", "") or "").lower()
+    if role and role not in ("admin", "administrator", "superadmin"):
+        warnings.append(
+            f"当前凭据角色为 {role}；upload-problem 使用 /api/admin/test_case 与 "
+            "/api/admin/problem，可能要求管理员权限。若 apply 失败请确认账号权限，"
+            "或使用 teacherHelper 提交审核流。")
     plan = {"ok": True, "mode": "apply" if args.apply else "plan",
             "qid": qid, "title": title, "statement": str(stmt_p),
             "data_zip": str(zip_p), "samples": len(samples),
+            "role": role,
             "time_limit_ms": int(args.time_limit or 1000),
-            "memory_limit_mb": int(args.memory_limit or 256)}
+            "memory_limit_mb": int(args.memory_limit or 256),
+            "warnings": warnings}
     if not args.apply:
         _json_out(plan)
         return 0
@@ -1796,8 +1812,15 @@ def cmd_upload_problem(args) -> int:
         _json_out(receipt)
         return 0
     # 1) 上传测试用例
+    from asc_api import AscError
     if not receipt.get("test_case_id"):
-        resp = client.upload_test_case(f"{qid}.zip", zip_p.read_bytes()) or {}
+        try:
+            resp = client.upload_test_case(f"{qid}.zip", zip_p.read_bytes()) or {}
+        except AscError as e:
+            _json_out({"ok": False, "stage": "upload_test_case", "error": str(e),
+                       "hint": "该接口可能需要管理员权限；请确认账号角色，或先运行 "
+                               "`python scripts/asc_api.py login` 切换账号后重试。"})
+            return 1
         if not resp.get("id"):
             raise SystemExit(f"测试用例上传未返回 id：{resp}")
         receipt["test_case_id"] = resp["id"]
@@ -1822,7 +1845,13 @@ def cmd_upload_problem(args) -> int:
         test_case_info=receipt.get("test_case_info"),
         time_limit=args.time_limit or 1000, memory_limit=args.memory_limit or 256,
         samples=samples, knowledge=knowledge, subject=subject)
-    resp = client.create_problem(body)
+    try:
+        resp = client.create_problem(body)
+    except AscError as e:
+        _json_out({"ok": False, "stage": "create_problem", "error": str(e),
+                   "hint": "建题接口可能需要管理员权限；已上传的 test_case_id 已记录在 receipt，"
+                           "请不要重复上传，确认权限后继续 apply 即可续跑。"})
+        return 1
     problem_id = resp.get("id") if isinstance(resp, dict) else resp
     if not problem_id:
         raise SystemExit(f"建题未返回 id：{resp}")
@@ -2019,11 +2048,149 @@ def cmd_upload_paper(args) -> int:
     return 0 if verified else 1
 
 
+# ================================================================ 环境自检 / 配置
+
+def doctor_checks() -> dict:
+    """检查其他用户首次使用的关键依赖；只读，不输出任何密钥明文。"""
+    checks: list[dict] = []
+
+    def add(name: str, ok: bool, detail: str, hint: str = "",
+            level: str = "critical"):
+        checks.append({"name": name, "ok": bool(ok), "level": level,
+                       "detail": detail, "hint": "" if ok else hint})
+
+    add("python", sys.version_info >= (3, 9),
+        f"Python {sys.version.split()[0]}", "需要 Python 3.9+")
+    cfg_path = GESP_CONFIG.expanduser()
+    cfg = _load_gesp_config()
+    if cfg_path.is_file():
+        add("config", True, str(cfg_path), "", "warn")
+    else:
+        add("config", False, f"个人配置不存在：{cfg_path}（可使用 setup 创建）",
+            "python scripts/gesp.py setup --ocr-key-file <令牌文件> --dmh <DataMaker路径>",
+            "warn")
+    # asc 登录凭据（不显示 token）
+    try:
+        import asc_api
+        auth = asc_api.load_auth()
+        add("asc_auth", True,
+            f"已找到登录凭据（role={auth.get('role') or '?'}, id={auth.get('id') or '?'}）",
+            "", "critical")
+    except Exception as e:  # noqa: BLE001
+        add("asc_auth", False, str(e),
+            "运行 `python scripts/asc_api.py login` 在本机登录页登录爱思创", "critical")
+    # OCR 配置
+    try:
+        dummy = type("Args", (), {"ocr_key_file": None, "api_key_dir": None,
+                                  "ocr_base_url": None, "ocr_model": None})()
+        ocr_cfg = resolve_ocr_config(dummy)
+        add("ocr", True,
+            f"{ocr_cfg['base_url']} model={ocr_cfg['model']} "
+            f"key={ocr_cfg['key_source']}",
+            "", "critical")
+    except Exception as e:  # noqa: BLE001
+        add("ocr", False, str(e),
+            "运行 `python scripts/gesp.py setup --ocr-key-file <PP飞桨令牌文件>` "
+            "或设置 GESP_OCR_API_KEY", "critical")
+    # 本机工具
+    for cmd, min_level, hint in (
+            ("typst", "critical", "安装 typst（https://typst.app/）并加入 PATH，用于导出 PDF"),
+            ("g++", "critical", "安装支持 C++17 的 g++，用于参考程序样例门禁"),
+            ("pdftoppm", "warn", "仅旧 OpenAI OCR 通道需要 poppler 的 pdftoppm；官方 Job API 不需要")):
+        found = shutil.which(cmd)
+        add(cmd, bool(found), found or f"未找到 {cmd}", hint, min_level)
+    # DataMakerHelper
+    dmh_hint = cfg.get("dmh") or os.environ.get("DATAMAKER_HOME")
+    if dmh_hint:
+        dmh = Path(dmh_hint).expanduser()
+    else:
+        sibling = Path(__file__).resolve().parents[2] / "DataMakerHelper"
+        dmh = sibling if sibling.is_dir() else Path("")
+    dmh_ok = bool(dmh and (dmh / "backend" / "core" / "llm.py").is_file())
+    add("datamaker", dmh_ok,
+        str(dmh) if dmh_ok else f"未找到 DataMakerHelper（当前：{dmh or '未配置'}）",
+        "克隆 DataMakerHelper 后运行 setup --dmh <路径>，或设置 DATAMAKER_HOME",
+        "critical")
+    # 中文字体（有 fc-list 才检查，缺字体只警告）
+    if shutil.which("fc-list"):
+        try:
+            out = subprocess.run(["fc-list", ":lang=zh", "family"],
+                                 capture_output=True, text=True, timeout=20).stdout
+            cjk = bool(out.strip())
+            add("cjk_font", cjk,
+                "系统已安装中文字体" if cjk else "未发现中文字体，Typst PDF 可能缺字",
+                "安装 Noto Sans/Serif CJK SC 或 LXGW WenKai 等中文字体", "warn")
+        except Exception:  # noqa: BLE001
+            add("cjk_font", False, "无法运行 fc-list 检查中文字体",
+                "确保系统已有中文字体", "warn")
+    else:
+        add("cjk_font", True, "未找到 fc-list，跳过字体自动检查",
+            "若 Typst PDF 中文缺字请安装中文字体", "warn")
+    critical_failed = [c for c in checks if not c["ok"] and c["level"] == "critical"]
+    return {"ok": not critical_failed, "config_path": str(cfg_path),
+            "checks": checks, "critical_failed": [c["name"] for c in critical_failed],
+            "next": "全部关键检查通过后可开始 GESP 流程；有失败项按 hint 修复后重跑 doctor"}
+
+
+def cmd_doctor(args) -> int:
+    result = doctor_checks()
+    _json_out(result)
+    return 0 if result["ok"] else 1
+
+
+def cmd_setup(args) -> int:
+    cfg = _load_gesp_config()
+    updates = {}
+    if args.ocr_key_file:
+        kp = Path(args.ocr_key_file).expanduser()
+        if not kp.is_file():
+            raise SystemExit(f"令牌文件不存在：{kp}")
+        updates["ocr_key_file"] = str(kp.resolve())
+        cfg.pop("ocr_api_key", None)  # 优先引用文件，不把明文密钥复制进配置
+    if args.ocr_base_url:
+        updates["ocr_base_url"] = args.ocr_base_url
+    if args.ocr_model:
+        updates["ocr_model"] = args.ocr_model
+    if args.api_key_dir:
+        ad = Path(args.api_key_dir).expanduser()
+        updates["api_key_dir"] = str(ad.resolve())
+    if args.dmh:
+        dmh = Path(args.dmh).expanduser()
+        if not (dmh / "backend" / "core" / "llm.py").is_file():
+            raise SystemExit(f"不像 DataMakerHelper 仓库（缺 backend/core/llm.py）：{dmh}")
+        updates["dmh"] = str(dmh.resolve())
+    cfg.update(updates)
+    cfg_path = GESP_CONFIG.expanduser()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+    try:
+        os.chmod(cfg_path, 0o600)
+    except OSError:
+        pass
+    safe_view = {k: ("<已保存>" if "key" in k and "file" not in k else v)
+                 for k, v in cfg.items()}
+    _json_out({"ok": True, "config": str(cfg_path), "saved": safe_view,
+               "next": "运行 `python scripts/gesp.py doctor` 检查环境"})
+    return 0
+
+
 # ================================================================ CLI
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="GESP 真题解析全流程（asc-teacher-helper 功能 4）")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("doctor", help="首次使用环境自检（只读，不显示密钥）")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("setup", help="写入个人配置（令牌文件路径/DataMaker 路径等）")
+    p.add_argument("--ocr-key-file", default=None, help="PaddleOCR 令牌文件路径（推荐）")
+    p.add_argument("--ocr-base-url", default=None)
+    p.add_argument("--ocr-model", default=None)
+    p.add_argument("--api-key-dir", default=None)
+    p.add_argument("--dmh", default=None, help="DataMakerHelper 仓库路径")
+    p.set_defaults(func=cmd_setup)
 
     p = sub.add_parser("download", help="从官方站点列出/下载真题 PDF")
     p.add_argument("--year", type=int)
@@ -2161,7 +2328,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from asc_api import AscError, AscAuthError
+        except Exception:  # noqa: BLE001
+            raise
+        if isinstance(exc, AscAuthError):
+            _json_out({"ok": False, "code": "AUTH_REQUIRED", "error": str(exc),
+                       "hint": "运行 `python scripts/asc_api.py login` 在本机登录页登录爱思创"})
+            return 1
+        if isinstance(exc, AscError):
+            _json_out({"ok": False, "error": str(exc),
+                       "hint": "若为 Token 失效请重新运行 `python scripts/asc_api.py login`；"
+                               "若为无权限请确认账号角色"})
+            return 1
+        raise
 
 
 if __name__ == "__main__":

@@ -178,6 +178,45 @@ class GespPureTest(unittest.TestCase):
                 self.assertEqual(zf.read("1.in"), b"1 2\n")
                 self.assertEqual(zf.read("1.out"), b"3\n")
 
+    def test_setup_and_doctor_without_personal_paths(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            key = d / "token.txt"
+            key.write_text("test-token", encoding="utf-8")
+            dmh = d / "DataMakerHelper"
+            (dmh / "backend" / "core").mkdir(parents=True)
+            (dmh / "backend" / "core" / "llm.py").write_text("", encoding="utf-8")
+            cfg = d / "gesp.json"
+            with mock.patch.object(gesp, "GESP_CONFIG", cfg):
+                rc = gesp.main(["setup", "--ocr-key-file", str(key),
+                                "--dmh", str(dmh)])
+                self.assertEqual(rc, 0)
+                data = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual(data["ocr_key_file"], str(key))
+                self.assertEqual(data["dmh"], str(dmh))
+                self.assertNotIn("test-token", cfg.read_text(encoding="utf-8"))
+                args = type("A", (), {"ocr_key_file": None, "api_key_dir": None,
+                                      "ocr_base_url": None, "ocr_model": None})()
+                cfgv = gesp.resolve_ocr_config(args)
+                self.assertEqual(cfgv["api_key"], "test-token")
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ("GESP_OCR_API_KEY", "GESP_OCR_BASE_URL",
+                                    "GESP_OCR_MODEL", "DATAMAKER_HOME")}
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch("asc_api.load_auth",
+                                   return_value={"role": "teacher", "id": 1}), \
+                        mock.patch("shutil.which", side_effect=lambda c: "/bin/" + c), \
+                        mock.patch("subprocess.run",
+                                   return_value=SimpleNamespace(stdout="Noto Sans CJK")):
+                    res = gesp.doctor_checks()
+                self.assertTrue(res["ok"], res)
+                by_name = {c["name"]: c for c in res["checks"]}
+                self.assertTrue(by_name["ocr"]["ok"])
+                self.assertTrue(by_name["datamaker"]["ok"])
+                self.assertEqual(by_name["ocr"]["hint"], "")
+
     def test_ocr_config_defaults_to_official_api_and_pp_key(self):
         import argparse
         from unittest import mock

@@ -28,11 +28,16 @@ OCR/官方下载不走爱思创站点会话。完整中间产物留在本地任�
     相对路径，`outputImages` 存到 `output_images/`。
 - 凭据查找顺序（绝不打印明文、不写入日志/仓库）：
   1. 环境变量 `GESP_OCR_API_KEY` / `GESP_OCR_BASE_URL` / `GESP_OCR_MODEL`；
-  2. `~/.config/asc-helper/gesp.json`（`ocr_api_key` / `ocr_base_url` / `ocr_model`）；
+  2. `~/.config/asc-helper/gesp.json`（`ocr_key_file` 路径或 `ocr_api_key` /
+     `ocr_base_url` / `ocr_model`）；
   3. `--ocr-key-file` 指定文件；
-  4. `0x0000_附录补充/APIKey/`（或 `ASC_APIKEY_DIR` / `--api-key-dir`）：
-     官方 Job API 使用 `PP飞桨.txt`（飞桨/星河令牌），OpenAI 兼容通道优先
-     `*siliconflow*.txt`。
+  4. 配置的 `api_key_dir` / `ASC_APIKEY_DIR` / `--api-key-dir`（默认
+     `~/.config/asc-helper/keys/`）：官方 Job API 优先 `PP*.txt`（飞桨/星河令牌），
+     OpenAI 兼容通道优先 `*siliconflow*.txt`。
+- 首次配置使用 `gesp.py setup --ocr-key-file <令牌文件> --dmh <DataMaker路径>`：
+  只保存令牌文件路径（不把明文复制进配置），配置写入 `~/.config/asc-helper/gesp.json`
+  （chmod 600）；`gesp.py doctor` 只读检查 Python、配置、登录、OCR、typst、g++、
+  DataMaker、中文字体并输出 JSON + hint。代码不再包含任何个人机器绝对路径。
 - 默认模型 `PaddleOCR-VL-1.8`（官方 Job API 已实测可用，2026-12-29）。
   `optionalPayload` 三个开关默认 False，可用 `--doc-orientation` /
   `--doc-unwarping` / `--chart-recognition` 打开。
@@ -49,7 +54,7 @@ OCR/官方下载不走爱思创站点会话。完整中间产物留在本地任�
 
 ## 3. GESP 卷面 Markdown 标准（v1.2 摘要）
 
-来源：`~/Nutstore Files/Knowledge/03Resource/template/GESP真题解析markdown格式标准.md`。
+来源：知识库 `03Resource/template/GESP真题解析markdown格式标准.md`。
 
 固定骨架（无 H1、无 frontmatter、无答案总表）：
 

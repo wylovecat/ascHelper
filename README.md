@@ -70,7 +70,10 @@ python scripts/gen_data.py --phase check --code A0645 --out /path/to/out/A0645
 
 功能 3 依赖本地 DataMakerHelper（`DATAMAKER_HOME`，或同级 `../DataMakerHelper`，或用 `--dmh` 指定）。`--phase prepare/check` 只做本地准备、编译和验证，源码由当前会话模型生成，**不调用外部 LLM**。详细流程与验收口径见 `references/problem-data-generation.md`。
 
-# 6) 功能 4：GESP 真题解析（完整流程见 references/gesp-analysis.md）
+# 6) 功能 4：首次配置与自检（其他用户先做这步；完整流程见 references/gesp-analysis.md）
+python scripts/gesp.py setup --ocr-key-file ~/.config/asc-helper/keys/PP飞桨.txt --dmh ../DataMakerHelper
+python scripts/gesp.py doctor
+# 7) 功能 4：GESP 真题解析
 python scripts/gesp.py download --year 2026 --month 9 --level 8          # 只列官方 PDF
 python scripts/gesp.py download --year 2026 --month 9 --level 8 --apply --out work/26.09/pdf
 python scripts/gesp.py ocr --pdf work/26.09/pdf/xxx.pdf --out work/26.09/ocr
@@ -87,7 +90,14 @@ python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md --d
 python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9 --ref "T1=A9086,T2=A9087" --out work/26.09   # plan；确认后加 --apply
 ```
 
-功能 4 的 OCR 默认走官方 PaddleOCR-VL 异步 Job API（`https://paddleocr.aistudio-app.com/api/v2/ocr/jobs`，模型 `PaddleOCR-VL-1.8`），令牌自动从 `0x0000_附录补充/APIKey/PP飞桨.txt` 或环境变量读取，不回显；支持 jobId 续跑/缓存与旧 OpenAI 兼容通道备用。下载只允许 `gesp.ccf.org.cn`；站内上传默认只读 `plan`，**用户明确确认后才加 `--apply`**。
+功能 4 的 OCR 默认走官方 PaddleOCR-VL 异步 Job API（`https://paddleocr.aistudio-app.com/api/v2/ocr/jobs`，模型 `PaddleOCR-VL-1.8`）。其他用户需先准备：Python 3.9+、`typst`、`g++`、DataMakerHelper（编程题数据阶段）、爱思创登录凭据、自己的 PaddleOCR/飞桨令牌。把令牌文件路径与 DataMaker 路径写入个人配置（不会把令牌明文复制进配置）：
+
+```bash
+python scripts/gesp.py setup --ocr-key-file /path/to/PP飞桨.txt --dmh /path/to/DataMakerHelper
+python scripts/gesp.py doctor   # 检查 python/登录/OCR/typst/g++/DataMaker/中文字体，缺项给 hint
+```
+
+也支持环境变量 `GESP_OCR_API_KEY` / `GESP_OCR_BASE_URL` / `GESP_OCR_MODEL`。个人配置在 `~/.config/asc-helper/gesp.json`（chmod 600）。`upload-problem` 使用 `/api/admin/*` 接口，普通教师角色可能无权限，plan 会给出角色警告；`upload-paper` 默认只读 `plan`，**用户明确确认后才加 `--apply`**。下载只允许 `gesp.ccf.org.cn`。
 
 跨平台命令说明：Windows 本机若 `python3` 指向失效的 WindowsApps 别名，请改用 `python`；Linux/macOS 通常直接用 `python3`（没有 `python` 时把示例里的 `python` 换成 `python3`）。
 
@@ -142,10 +152,9 @@ Windows 上已跳过 POSIX `0600` 权限位断言。
 
 ## 注册到 DSH（可选）
 
-把仓库目录放到（或链接到）DSH 的用户 skill 目录；本机是
-`C:\Users\24386\.dsh\skills\asc-teacher-helper`，等价于 `~/.dsh/skills/asc-teacher-helper`。
+把仓库目录放到（或链接到）DSH 的用户 skill 目录；等价于 `~/.dsh/skills/asc-teacher-helper`。
 也可以在项目的 `.dsh/skills/asc-teacher-helper/` 放一份。
 
 ```bash
-ln -s /home/wyao/GitHub/ascHelper ~/.dsh/skills/asc-teacher-helper
+ln -s /path/to/ascHelper ~/.dsh/skills/asc-teacher-helper
 ```
