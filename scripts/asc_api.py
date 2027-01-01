@@ -502,6 +502,23 @@ class AscClient:
     def question_tk_page(self, title: str = "", page: int = 1, page_size: int = 20) -> dict:
         return self.question_page(title, page, page_size)
 
+    def question_detail_by_id(self, question_id: int, user_id: int = 0) -> dict:
+        """`POST /questionTk/getDetailById` —— 题库详情（data.all 为整篇 markdown 题面）。"""
+        return self._post("/questionTk/getDetailById", {
+            "questionId": int(question_id), "userId": int(user_id)}) or {}
+
+    # ---------- 题库提交（审计 / 历史代码参考；只读） ----------
+
+    def question_submissions_page(self, tk_id: int, page: int = 1,
+                                  page_size: int = 100) -> dict:
+        """`GET /studentsSubmitTk/getPageByTkIdT` —— 某题全站提交分页。"""
+        return self._get("/studentsSubmitTk/getPageByTkIdT", {
+            "page": int(page), "pageSize": int(page_size), "tkId": int(tk_id)}) or {}
+
+    def submission_detail(self, sub_id: int) -> dict:
+        """`GET /studentsSubmitTk/getOneBySubId` —— 单条提交详情（含 subCode）。"""
+        return self._get("/studentsSubmitTk/getOneBySubId", {"id": int(sub_id)}) or {}
+
     # ---------- 写接口（前端 2026-12-25 静态逆向，未实测过写） ----------
 
     def add_test(self, payload: dict):

@@ -1,6 +1,6 @@
 ---
 name: asc-teacher-helper
-description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。功能 2：增加复习题单（节假日/学期末额外复习题单）——同课程有复习题单则复用，否则从本班历史班测/作业每讲抽 1~2 题。功能 3：生成有强度的题目测试数据——基于题面与样例用 DataMaker 重新生成标程、规划、错解、生成器/校验器并做对拍、杀伤率与质量门禁验证；只保留生成器源码，不把完整测试数据放进同步盘。功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF、PaddleOCR-VL 解析、整理 GESP 标准卷面 Markdown、生成解析与参考程序验证、DataMaker 制作编程题数据并打包、生成 Typst 解析文档导出 PDF、检查/上传缺失编程题（题号由用户指定）、上传整套试卷。触发：布置班测/课堂练习/测试/作业、加复习题单/总复习/假期复习/期末复习题单、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、GESP真题/真题解析/下载真题/OCR解析/生成解析PDF/上传GESP试卷、登录爱思创教师账号或首次使用缺少凭据等。
+description: 爱思创（www.aisichuang.net/tiku）教师教学工作助手。利用已记录的接口文档，帮教师直接完成班级教学事务。当前已实现功能 1：布置班级课堂练习（班测）/ 家庭作业——按老师描述的时间定位班级、创建对应的班测或作业；指定了题目就按题号/题名加题，没指定就从「已上过同一课次的同课程班级」参考取题。功能 2：增加复习题单（节假日/学期末额外复习题单）——同课程有复习题单则复用，否则从本班历史班测/作业每讲抽 1~2 题。功能 3：生成有强度的题目测试数据——基于题面与样例用 DataMaker 重新生成标程、规划、错解、生成器/校验器并做对拍、杀伤率与质量门禁验证；只保留生成器源码，不把完整测试数据放进同步盘。功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF、PaddleOCR-VL 解析、整理 GESP 标准卷面 Markdown、生成解析与参考程序验证、DataMaker 制作编程题数据并打包、生成 Typst 解析文档导出 PDF、检查/上传缺失编程题（题号由用户指定）、上传整套试卷。功能 5：题目数据强度审计——用爱思创历史提交（AC/WA 代表代码）对照本地新数据与原测试数据，分诊原数据偏弱（放过错误 AC/超时/非法输入）与新数据偏弱（错误代码通过新数据），并给出复核、增强和原数据问题清单。触发：布置班测/课堂练习/测试/作业、加复习题单/总复习/假期复习/期末复习题单、给某个时间的班出题、把这个题加到班测、参考上次同课程班的题、GESP真题/真题解析/下载真题/OCR解析/生成解析PDF/上传GESP试卷、登录爱思创教师账号或首次使用缺少凭据等。
 keywords:
   [
     爱思创,
@@ -41,7 +41,13 @@ keywords:
     gen.cpp,
     标程,
     校验器,
-    DataMaker
+    DataMaker,
+    数据审计,
+    审计题目,
+    原数据偏弱,
+    新数据偏弱,
+    历史提交,
+    原数据异常
   ]
 metadata:
   user_visible: true
@@ -53,7 +59,8 @@ metadata:
 > 接口依据：`references/endpoints.md`（teacherHelper 接口文档快照，2026-12-25）
 > + `references/class-test-work-write-api.md`（**班测 / 作业 写接口**补充，2026-12-25 静态逆向）
 > + `references/problem-data-generation.md`（**强测试数据生成流程/质量门禁**，2026-12-28）
-> + `references/gesp-analysis.md`（**GESP 真题解析全流程**，2026-12-29）。
+> + `references/gesp-analysis.md`（**GESP 真题解析全流程**，2026-12-29）
+> + `references/problem-data-audit.md`（**题目数据强度审计流程**，2027-01-02）。
 
 ## 功能清单
 
@@ -64,7 +71,8 @@ metadata:
 | 2 | 增加复习题单（长假 / 学期末额外复习题单） | ✅ 已实现 | `scripts/assign.py --kind review` |
 | 3 | 生成有强度的题目测试数据（DataMaker 重建） | ✅ 已实现 | `scripts/gen_data.py` |
 | 4 | GESP 真题解析全流程（下载 / OCR / 规整 / 解析 / 数据 / Typst / 上传） | ✅ 已实现 | `scripts/gesp.py` |
-| 5+ | （随使用后续添加） | — | 见文末「扩展约定」 |
+| 5 | 题目数据强度审计（历史提交对照 / 原数据与新数据分诊 / 增强清单） | ✅ 已实现 | `scripts/audit_strength.py` |
+| 6+ | （随使用后续添加） | — | 见文末「扩展约定」 |
 
 ---
 
@@ -501,7 +509,67 @@ python scripts/gesp.py upload-paper ... --apply                                 
 
 ---
 
-## 5. 坑与边界（必须遵守）
+## 5. 功能 5：题目数据强度审计
+
+适用：用户要求“审计某题单/课程题目原来的数据质量”“找出原数据偏弱/新数据偏弱题目”
+“整理原数据存在问题的题目”“对新数据偏弱题目补强”。入口：`scripts/audit_strength.py`，
+详细流程/分诊口径/踩坑见 `references/problem-data-audit.md`。
+
+### 5.1 两种审计对象
+
+- **原数据偏弱**：爱思创原测试数据放过了错误 AC、AC 跑新数据超时/RE、原判 WA 代码能通过原数据；
+- **新数据偏弱**：原判 WA/错误代码能通过本地重建的新数据；
+- **原数据异常/边界**：原数据 validator 拒绝（违规输入/格式/重尾空白）、原判与数据不一致等。
+
+**只读边界**：只读爱思创（`AscClient` 统一节流 0.18s、不提交代码/不改题/不探测 OSS 桶）；
+原测试数据只有 `/api/getProblemOjDto` 的 `testCase` 直链可下载，拿不到就记录；
+完整 `.in/.ans`、提交源码、缓存目录放本地 `.work/`，不放进同步盘；不伪造测试点。
+
+### 5.2 命令（在 ascHelper 目录）
+
+```bash
+# 前置：登录 + whoami；准备 OJ 备份课程目录（含 _清单.tsv 与 题目/<code>/）与 DataMakerHelper
+python scripts/asc_api.py login
+python scripts/asc_api.py whoami
+
+# 逐阶段（推荐先 split 跑 map/fetch 便于中断续跑）
+python scripts/audit_strength.py map       --course 算法八 --backup-root /path/0x1800_OJ备份
+python scripts/audit_strength.py fetch     --course 算法八 --backup-root /path/0x1800_OJ备份 --candidates 8
+python scripts/audit_strength.py orig      --course 算法八 --backup-root /path/0x1800_OJ备份
+python scripts/audit_strength.py eval      --course 算法八 --backup-root /path/0x1800_OJ备份 --dmh ../DataMakerHelper
+python scripts/audit_strength.py report    --course 算法八 --backup-root /path/0x1800_OJ备份
+python scripts/audit_strength.py triage    --course 算法八 --backup-root /path/0x1800_OJ备份 --dmh ../DataMakerHelper
+python scripts/audit_strength.py orig-eval --course 算法八 --backup-root /path/0x1800_OJ备份 --dmh ../DataMakerHelper
+# 或一次跑完：python scripts/audit_strength.py all --course 算法八 --backup-root /path/0x1800_OJ备份 --dmh ../DataMakerHelper
+```
+
+- 缓存默认 `<dmh>/.work/asc-audit-<course>/`（`--work-dir` 可改）；报告默认
+  `<backup-root>/_审计/<course>/`（`--report-dir` 可改）；
+- `--codes A0001 A0002` 可只审指定题；跨课程重叠题可复制旧缓存；
+- `fetch` 默认 `--candidates 8`（`AUDIT_CANDIDATES` 可调），题量大时分批/断点续跑；
+- 审计结果主要看 `summary.tsv` / `findings.md` / `triage.tsv` /
+  `orig_eval_summary.json`，最终人工判定与增强记录由当前会话模型完成。
+
+### 5.3 当前会话模型必须做的复核与增强
+
+1. 读 `triage.tsv` 的 `AC_FAILS_NEW` 与 `WRONG_PASSES_NEW` 行：
+   - `原数据偏弱_错误AC实现被原数据放过`/`AC在新数据超时` → 写入原数据偏弱清单；
+   - `WRONG_PASSES_NEW` → 从 `cache/submissions/<code>.json` 找 `subId` 对应源码，
+     核实是否按当前题面真的错误；有合法漏洞则新增符合题面的测试点、把错解加入
+     `plan.json.wrongSolutions`，用 `scripts/gen_data.py --phase check` 过质量门禁，
+     再重跑 `eval --codes <q> --force` / `report` / `triage`，记录到 `_增强记录.md`；
+   - 仅空白/格式差异、逻辑实际正确、合法上界内不超时 → 标为“非新数据偏弱”，不要伪造测试点；
+2. `历史AC全部不支持新答案` / `样本不足` / 原数据 validator 失败：必须人工核对
+   题面、原始输入、生成器与 std/brute；注意单组/多组格式、边界 `k=1`、小数位、
+   int/long long 溢出、尾随空格/CRLF、原 zip 是别的题/缺首行 `n`/重复数字/`s==t` 等；
+3. 产出 `_审计报告.md`、`summary_final.tsv`、`_原数据偏弱增强清单.md/.tsv`、
+   `_增强记录.md`；跨课程整理 `_审计/_原数据问题题目总览.md/.tsv`（按题号去重合并）。
+4. 增强后仅本地改数据/源码，**不直接改 OJ 数据**；需要同步/发布须另行确认并走重建
+   验证流程。官方真题仅限 NOIP/CSP/NOI/IOI/USACO，跳过审计；其他来源均属自制题。
+
+---
+
+## 6. 坑与边界（必须遵守）
 
 - `find-class` 的 `suggestions`（同一天不同时间段/邻近日期/相近课程）只作提示，**不要自动替老师改日期或班级**；确认后再走 `plan`/`apply`。
 - `--kind both` 写入时两项独立，失败一项时保留已成功项并按 `results` / `createdId` 续跑，**不要整组重放提交**。
@@ -522,10 +590,12 @@ python scripts/gesp.py upload-paper ... --apply                                 
 - 功能 4 发布/修改题面后回读检查：GESP 客观题富文本必须有 katex-mathml 与 hljs code-block；编程题 `description` 不能带重复标题、`titlePrompt` 必须含数据范围/提示、公式用 `\leq/\geq/\ldots`。
 - 功能 3 只保留生成器源码（`gen.cpp`/`std.cpp`/`validator.cpp`/`brute.cpp`/`plan.json`），不要保存完整 `.in/.ans` 到同步盘；旧 `gen.cpp`/`std.cpp` 必须重新生成，不能直接沿用。
 - 官方真题仅限 NOIP/CSP/NOI/IOI/USACO，保留原始完整测试数据；GESP/蓝桥杯/海淀区及其他来源均属自制，需重新生成数据并按样例化保存。需要替换 OJ 数据时必须先完成生成器还原验证并由用户明确确认。
+- 功能 5 审计只读爱思创/OJ；对爱思创不要提交代码/改题/探测 OSS，不要自己写 curl 绕过 `AscClient`；原数据 zip/提交源码/运行缓存不要放进同步盘。
+- 功能 5 不能用“历史 AC 必对 / 历史 WA 必错”做机械判断：必须先按当前题面核实；新数据可能有格式/多组/边界 bug，历史 WA 也可能只是空白或格式差异；原数据也可能有违规输入或格式差异；详见 `references/problem-data-audit.md`。
 
 ---
 
-## 6. 命令速查
+## 7. 命令速查
 
 > 平台：Windows 用 `python`；Linux/macOS 通常用 `python3`（下方示例的 `python` 按平台替换）。
 
@@ -568,6 +638,11 @@ python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/stat
 python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/statement.md --apply
 python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数"
 python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9 --ref "T1=A9086,T2=A9087"
+
+# 功能 5：题目数据强度审计
+python scripts/audit_strength.py all --course 算法八 --backup-root "/path/0x1800_OJ备份" --dmh ../DataMakerHelper
+python scripts/audit_strength.py eval --course 算法八 --backup-root "/path/0x1800_OJ备份" --codes A2265 --force
+python scripts/audit_strength.py triage --course 算法八 --backup-root "/path/0x1800_OJ备份" --dmh ../DataMakerHelper
 ```
 
 可选环境变量：`ASC_AUTH_JSON`、`ASC_AUTH_FILE`、`ASC_BASE_URL`（测试用）、`ASC_PHONE`/`ASC_PASSWORD`（不推荐）。
@@ -575,7 +650,7 @@ python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year
 
 ---
 
-## 7. 扩展约定（功能 5+ 以后加）
+## 8. 扩展约定（功能 6+ 以后加）
 
 1. 先在 `references/` 记清新接口（参数、返回、可信度：验证✅ / 静态逆向⚠️）。
 2. 在 `scripts/asc_api.py` 加最小封装，在 `scripts/assign.py`（或新脚本）加子命令。

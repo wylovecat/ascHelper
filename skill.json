@@ -1,7 +1,7 @@
 {
   "name": "asc-teacher-helper",
-  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习/家庭作业；功能 2：增加复习题单；功能 3：用 DataMaker 生成有强度的题目测试数据；功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF，用 PaddleOCR-VL 解析，整理为 GESP 标准卷面 Markdown，生成逐题解析与参考程序验证，为编程题制作 DataMaker 测试数据并打包成站内上传格式，生成 Typst 解析文档并导出 PDF，检查/上传缺失编程题并上传整套 GESP 试卷（默认只读预览，用户确认后写入）。",
-  "version": "0.9.4",
+  "description": "爱思创（aisichuang.net）教师教学工作助手。功能 1：布置班级课堂练习/家庭作业；功能 2：增加复习题单；功能 3：用 DataMaker 生成有强度的题目测试数据；功能 4：GESP 真题解析全流程——从官方站点下载真题 PDF，用 PaddleOCR-VL 解析，整理为 GESP 标准卷面 Markdown，生成逐题解析与参考程序验证，为编程题制作 DataMaker 测试数据并打包成站内上传格式，生成 Typst 解析文档并导出 PDF，检查/上传缺失编程题并上传整套 GESP 试卷（默认只读预览，用户确认后写入）。功能 5：题目数据强度审计——用爱思创历史提交（AC/WA 代表代码）对照本地新数据与原测试数据，分诊原数据偏弱（放过错误 AC/超时/非法输入）与新数据偏弱（错误代码通过新数据），并给出人工复核、增强与原数据问题清单。",
+  "version": "0.10.0",
   "keywords": [
     "爱思创",
     "aisichuang",
@@ -37,7 +37,13 @@
     "PDF解析",
     "GESP试卷",
     "编程题上传",
-    "试卷上传"
+    "试卷上传",
+    "数据审计",
+    "审计题目",
+    "原数据偏弱",
+    "新数据偏弱",
+    "历史提交",
+    "原数据异常"
   ],
   "entry": "SKILL.md",
   "resources": {
@@ -45,7 +51,8 @@
       "references/endpoints.md",
       "references/class-test-work-write-api.md",
       "references/problem-data-generation.md",
-      "references/gesp-analysis.md"
+      "references/gesp-analysis.md",
+      "references/problem-data-audit.md"
     ],
     "scripts": [
       "scripts/asc_api.py",
@@ -54,7 +61,8 @@
       "scripts/gen_data.py",
       "scripts/gesp.py",
       "scripts/site_html.py",
-      "scripts/codehl.py"
+      "scripts/codehl.py",
+      "scripts/audit_strength.py"
     ]
   },
   "requires": {
@@ -66,6 +74,15 @@
     ]
   },
   "changelog": [
+    {
+      "version": "0.10.0",
+      "notes": [
+        "新增功能 5 题目数据强度审计：scripts/audit_strength.py 支持 map/fetch/orig/eval/triage/report/orig-eval/all；用爱思创历史 AC/WA 代表代码对照本地新数据与原测试数据，输出 summary.tsv/findings.md/triage.tsv/orig_eval_summary.json",
+        "新增 references/problem-data-audit.md：审计流程、只读边界、分诊分类、人工复核规则（单组/多组、边界、小数位、溢出、空白差异）、新数据偏弱增强与原数据问题清单交付物",
+        "asc_api.py 增加 question_detail_by_id/question_submissions_page/submission_detail 只读封装；新增 tests/test_audit_strength.py 离线回归",
+        "SKILL.md/README.md 补充功能 5 命令、复核规则与坑"
+      ]
+    },
     {
       "version": "0.9.4",
       "notes": [

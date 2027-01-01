@@ -13,6 +13,7 @@
 | 2 | 增加复习题单（长假 / 学期末） | `--kind review`：额外创建一份家庭作业形式的复习题单；同课程已有复习题单则直接复用题目，否则从本班历史班测/作业中按讲次每讲抽 1~2 题（默认 2，`--per-lesson` 可调），优先抽课堂练习中的模板题，并记录每讲抽题来源与不足提醒 |
 | 3 | 生成有强度的题目测试数据 | `gen_data.py`：当前会话模型按题面与样例生成标程、测试点规划、错解、生成器/校验器/对拍解；CLI 只做本地 DataMaker 准备、编译、主流程、对拍、杀伤率、质量门禁（不调用外部 LLM）；通过后只保留生成器源码与 `rebuild.json`，不把完整 `.in/.ans` 写进同步盘；官方真题仅限 NOIP/CSP/NOI/IOI/USACO 保留原始完整数据；其他来源（含 GESP/蓝桥杯/海淀区等）按自制题样化 |
 | 4 | GESP 真题解析全流程 | `gesp.py`：从官方站点下载真题 PDF → PaddleOCR-VL 逐页解析 → 规整 GESP 标准卷面 Markdown → 当前会话模型补解析并用 `analysis-check` 校验参考程序/样例 → DataMaker 制作编程题测试数据并打包成站点扁平 zip → 生成 `analysis.typ` 并导出 PDF → 检查/上传缺失编程题（题号由用户指定）→ 上传整套 GESP 试卷（只读 plan 确认后 apply）；详见 `references/gesp-analysis.md` |
+| 5 | 题目数据强度审计 | `audit_strength.py`：用爱思创历史提交（AC/WA 代表代码）对照本地重建的新数据与可下载的原测试数据，执行 map/fetch/orig/eval/triage/report/orig-eval；分诊原数据偏弱、原数据异常与新数据偏弱，输出 `summary.tsv`、`triage.tsv`、`orig_eval_summary.json` 与增强清单；只读爱思创/OJ，不伪造测试点；详见 `references/problem-data-audit.md` |
 
 后续功能按使用需要追加。
 
@@ -30,15 +31,18 @@ scripts/
   assign.py                           # 功能 1/2 CLI：find-class / plan / apply / add-questions / list（--kind review）
   gen_data.py                         # 功能 3 CLI：用 DataMaker 生成有强度的题目数据（只留生成器源码）
   gesp.py                             # 功能 4 CLI：GESP 真题下载/OCR/规整/解析门禁/数据/Typst/上传
+  audit_strength.py                   # 功能 5 CLI：题目数据强度审计（map/fetch/orig/eval/triage/report/orig-eval）
 tests/
   fake_asc.py                         # 本地假站点（离线回归，不触达真实站点）
   test_assign.py                      # 业务主流程回归
   test_login_ui.py                    # 本机浏览器登录页的回归
   test_gen_data.py                    # 功能 3 样例解析/CLI 离线回归
   test_gesp.py                        # 功能 4 离线回归（fake 站点 + 真实 typst 编译）
+  test_audit_strength.py              # 功能 5 纯函数/CLI 离线回归（不触达真实站点）
 references/
   problem-data-generation.md          # 功能 3 流程、强数据验收口径、当前会话驱动与坑
   gesp-analysis.md                    # 功能 4 接口/卷面标准/OCR/Typst/数据/上传口径
+  problem-data-audit.md               # 功能 5 审计流程、分诊分类、人工复核规则与增强流程
 ```
 
 ## 快速开始
@@ -90,6 +94,23 @@ python scripts/gesp.py update-problem --qid A9086 --statement work/26.09/T1/stat
 python scripts/gesp.py upload-problem --statement work/26.09/T1/statement.md --data-zip work/26.09/T1/A9086_data.zip --qid A9086 --title "生成树计数" --out work/26.09/T1   # plan
 python scripts/gesp.py upload-paper --paper work/26.09/paper.md --level 8 --year 2026 --month 9 --ref "T1=A9086,T2=A9087" --out work/26.09   # plan；确认后加 --apply
 ```
+
+功能 5：题目数据强度审计（详见 `references/problem-data-audit.md`）：
+
+```bash
+# 需要 OJ 备份课程目录（含 _清单.tsv 与 题目/<code>/）和 DataMakerHelper
+python scripts/audit_strength.py all --course 算法八 --backup-root "/path/0x1800_OJ备份" --dmh ../DataMakerHelper
+python scripts/audit_strength.py map   --course 算法八 --backup-root "/path/0x1800_OJ备份"
+python scripts/audit_strength.py fetch --course 算法八 --backup-root "/path/0x1800_OJ备份" --candidates 8
+python scripts/audit_strength.py orig  --course 算法八 --backup-root "/path/0x1800_OJ备份"
+python scripts/audit_strength.py eval  --course 算法八 --backup-root "/path/0x1800_OJ备份" --dmh ../DataMakerHelper
+python scripts/audit_strength.py report --course 算法八 --backup-root "/path/0x1800_OJ备份"
+python scripts/audit_strength.py triage --course 算法八 --backup-root "/path/0x1800_OJ备份" --dmh ../DataMakerHelper
+python scripts/audit_strength.py orig-eval --course 算法八 --backup-root "/path/0x1800_OJ备份" --dmh ../DataMakerHelper
+```
+
+审计只读爱思创（单会话/节流/缓存），不提交代码、不改题、不探测 OSS 桶；原测试数据仅从
+`/api/getProblemOjDto` 返回的 `testCase` 直链下载；缓存默认放 `<dmh>/.work/asc-audit-<course>/`，不进同步盘。
 
 功能 4 的 OCR 默认走官方 PaddleOCR-VL 异步 Job API（`https://paddleocr.aistudio-app.com/api/v2/ocr/jobs`，模型 `PaddleOCR-VL-1.8`）。其他用户需先准备：Python 3.9+、`typst`、`g++`、DataMakerHelper（编程题数据阶段）、爱思创登录凭据、自己的 PaddleOCR/飞桨令牌。把令牌文件路径与 DataMaker 路径写入个人配置（不会把令牌明文复制进配置）：
 
